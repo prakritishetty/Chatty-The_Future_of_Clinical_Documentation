@@ -1,223 +1,338 @@
-# backend/ai_adapter.py
-import os
+"""AI calls (Groq) with a deterministic fallback, so every feature still works without a key."""
 import base64
-from groq import AsyncGroq
-from dotenv import load_dotenv
+import json
+import re
+from datetime import date
+
 import dateparser
+from groq import AsyncGroq
 
-from specialty import clinician, procedure_vocabulary, domain_terms
+import config
+import dental
+import storage
+from specialty import clinician, domain_terms
 
-load_dotenv()
+LANGUAGES = {
+    "en": "English",
+    "hi": "Hindi",
+    "kn": "Kannada",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "mr": "Marathi",
+    "ml": "Malayalam",
+    "bn": "Bengali",
+    "gu": "Gujarati",
+}
 
-# Initialize the Groq Client (which automatically finds GROQ_API_KEY in your .env)
-_client = None
-def get_groq_client() -> AsyncGroq:
+WHISPER_PROMPT = (
+    "Dental clinic dictation from India. FDI tooth numbers like 11, 36, 46. Terms: RCT, IOPA, OPG, scaling, caries, "
+    "pulpitis, periapical, extraction, crown, zirconia, PFM, composite, GIC, amoxicillin, metrogyl, zerodol, chlorhexidine."
+)
+
+
+class AIUnavailable(Exception):
+    pass
+
+
+_client: AsyncGroq | None = None
+
+
+def enabled() -> bool:
+    return config.ai_provider() == "groq"
+
+
+def _groq() -> AsyncGroq:
     global _client
     if _client is None:
         _client = AsyncGroq()
     return _client
 
-import json # Ensure this is at the top of the file
 
-# async def analyze_transcript(transcript: str) -> dict:
-#     """Uses Llama-3 to extract intent AND the specific Patient Name mentioned."""
-#     try:
-#         system_prompt = (
-#             "You are a highly precise clinical router. You receive a voice transcript from a dentist.\n"
-#             "Task 1: Determine the intent. Options are:\n"
-#             "   - 'query': asking a historical question about a patient or clinic.\n"
-#             "   - 'update': recording a standard clinical visit note.\n"
-#             "   - 'reminder': the doctor wants to be reminded to do something.\n"
-#             "   - 'calendar': the doctor is booking an appointment or followup.\n"
-#             "   - 'finance': the doctor is noting they charged, collected, or billed an amount.\n"
-#             "Task 2: Extract the full name of the patient being referenced. If no specific patient is referenced, return null.\n"
-#             "Output strictly as pure JSON in this format:\n"
-#             '{"intent": "query" | "update" | "reminder" | "calendar" | "finance", "patient_name": "Full Name" | null}'
-#         )
-#         client = get_groq_client()
-#         chat_completion = await client.chat.completions.create(
-#             messages=[
-#                 {"role": "system", "content": system_prompt},
-#                 {"role": "user", "content": transcript}
-#             ],
-#             model="llama-3.3-70b-versatile",
-#             temperature=0.0,
-#             response_format={"type": "json_object"}
-#         )
-        
-#         # Parse the JSON string returned by Llama 3 into a Python Dictionary
-#         result = chat_completion.choices[0].message.content
-#         return json.loads(result)
-        
-#     except Exception as e:
-#         print(f"Intent Extraction Error: {e}")
-#         # Safe Fallback
-#         return {"intent": "none", "patient_name": None} 
-async def analyze_transcript(transcript: str, specialty: str | None = None) -> dict:
-    try:
-        system_prompt = (
-            f"You are a highly precise clinical router. You receive a voice transcript from a {clinician(specialty)}.\n"
-            f"Domain terms you may encounter: {domain_terms(specialty)}.\n"
-            "Task 1: Determine the intent. Options are: 'query', 'update', 'reminder', 'calendar', 'finance'.\n"
-            "Task 2: Extract the full name of the patient being referenced (or null).\n"
-            "Task 3: If intent is 'calendar' or 'reminder', extract the spoken date or time (e.g. 'next Thursday', 'in two weeks') into 'date_expression'. Otherwise null.\n"
-            "Task 4: If intent is 'calendar' or 'reminder', extract a short summary of WHY into 'reason'. Otherwise null.\n"
-            "Output strictly as pure JSON in this format:\n"
-            '{"intent": "...", "patient_name": "..." | null, "date_expression": "..." | null, "reason": "..." | null}'
-        )
-        client = get_groq_client()
-        chat_completion = await client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": transcript}
-            ],
-            model="llama-3.3-70b-versatile",
-            temperature=0.0,
-            response_format={"type": "json_object"}
-        )
-        content = chat_completion.choices[0].message.content
-        parsed = json.loads(content)
-        
-        # --- NEW: Deterministic Math Engine ---
-        raw_date = parsed.get("date_expression")
-        if raw_date:
-            try:
-                # Calculates dates relative to TODAY dynamically!
-                exact_date = dateparser.parse(raw_date, settings={'PREFER_DATES_FROM': 'future'})
-                parsed["calculated_date"] = exact_date.strftime("%Y-%m-%d") if exact_date else raw_date
-            except Exception:
-                parsed["calculated_date"] = raw_date
-        else:
-            parsed["calculated_date"] = None
-            
-        return parsed
-    except Exception as e:
-        print(f"Error parsing intent: {e}")
-        return {"intent": "none", "patient_name": None, "date_expression": None, "reason": None, "calculated_date": None}
+def _parse_json(text: str) -> dict:
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    match = re.search(r"\{.*\}", text, re.S)
+    return json.loads(match.group(0) if match else text)
 
 
-async def classify_intent(transcript: str) -> str:
-    """Uses Llama-3 to strictly classify if the doctor is asking a question or recording a note."""
-    try:
-        system_prompt = (
-            "You are a highly precise clinical router. You receive a voice transcript from a dentist. You need to extract the intent and patient's name (if there)\n"
-            "If the transcript is asking a question or requesting historical information, return strictly the word 'query'.\n"
-            "If the transcript is recording a patient observation, diagnosis, or note, return strictly the word 'update'.\n"
-            "Respond ONLY with a valid JSON format like this (with double quotes):\n"
-            '{"intent": "update", "patient_name": "John Doe"}'
-        )
-        client = get_groq_client()
-        
-        chat_completion = await client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": transcript}
-            ],
-            model="llama-3.3-70b-versatile", # Groq's lightning fast 8B model
-            temperature=0.0
-        )
-        print("transcript \n", transcript)
-        print("intent", chat_completion.choices[0].message.content.strip().lower())
-        # Strip just in case the LLM added rogue punctuation
-        return chat_completion.choices[0].message.content.strip().lower()
-        
-    except Exception as e:
-        print(f"Intent Router Error: {e}")
-        return "update" # Safe fallback
+async def _chat_json(system: str, user: str, temperature: float = 0.0) -> dict:
+    resp = await _groq().chat.completions.create(
+        model=config.GROQ_TEXT_MODEL,
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        temperature=temperature,
+        response_format={"type": "json_object"},
+    )
+    return _parse_json(resp.choices[0].message.content)
 
 
-async def transcribe_audio(audio_base64: str) -> str:
-    """Takes the WebM audio from React, decodes it, and hits Groq's insanely fast Whisper V3"""
-    try:
-        # Convert the Base64 string back into raw bytes
-        audio_bytes = base64.b64decode(audio_base64)
-        
-        # Groq expects a tuple (filename, bytes_data, mimetype)
-        audio_file = ("audio.webm", audio_bytes, "audio/webm")
+async def transcribe(audio: bytes, filename: str, mime: str, language: str | None = None) -> str:
+    if not enabled():
+        raise AIUnavailable("Speech-to-text needs GROQ_API_KEY in backend/.env. You can type the note instead.")
+    kwargs = {
+        "file": (filename, audio, mime),
+        "model": config.GROQ_WHISPER_MODEL,
+        "response_format": "json",
+        "temperature": 0.0,
+        "prompt": WHISPER_PROMPT,
+    }
+    if language and language != "auto":
+        kwargs["language"] = language
+    result = await _groq().audio.transcriptions.create(**kwargs)
+    return result.text.strip()
 
-        client = get_groq_client()
-        
-        # Ship to Groq Whisper Model
-        transcription = await client.audio.transcriptions.create(
-            file=audio_file,
-            model="whisper-large-v3",
-            response_format="json",
-            language="en",
-            temperature=0.0 # 0.0 means "Don't be creative, perfectly transcribe the medical terms"
-        )
-        return transcription.text
-    except Exception as e:
-        print(f"STT Error: {e}")
-        return f"System Error: Could not transcribe audio."
 
-async def query_llm_with_rag(query: str, context: str, specialty: str | None = None) -> str:
-    """Feeds the Supabase Vector context into Llama3-70b to answer the doctor's query."""
-    try:
-        system_prompt = (
-            f"You are a highly precise clinical AI assistant supporting a {clinician(specialty)}. "
-            "Answer the doctor's question using ONLY "
-            "the provided clinical context. If the answer is not in the context, strictly say 'Information not found in patient history.'\n\n"
-            f"Clinical Context:\n{context}"
-        )
-        client = get_groq_client()
-        
-        chat_completion = await client.chat.completions.create(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": query}
-            ],
-            model="llama-3.3-70b-versatile",
-            temperature=0.2 # Very low temperature for high clinical accuracy
-        )
-        return chat_completion.choices[0].message.content
-        
-    except Exception as e:
-        print(f"LLM Error: {e}")
-        return "System Breakdown: Could not reach Reasoning Engine."
+_ANALYZE_SYSTEM = """You turn a {clinician}'s spoken dictation into a structured record for an Indian clinic.
+Today is {today}. Use only what was said. Never invent findings, teeth, drugs, dates or amounts.
+Teeth use FDI numbering (11-48, primary teeth 51-85). Amounts are Indian rupees as integers.
+Domain terms you may hear: {terms}.
+Procedure codes you may use: {codes}.
+Return JSON with exactly these keys:
+{{"intent": "note" | "question" | "appointment",
+ "patient_name": string or null,
+ "note": {{"chief_complaint": "", "findings": "", "diagnosis": "", "treatment_done": "", "plan": ""}},
+ "teeth": [int],
+ "procedures": [codes done today],
+ "planned_procedures": [codes planned for later],
+ "medications": [{{"drug": "", "dose": "", "frequency": "", "days": int or null, "notes": ""}}],
+ "alerts": [{{"label": "", "severity": "high" | "medium" | "low"}}],
+ "next_appointment": {{"when": "the exact words used", "time": "HH:MM" or null, "reason": ""}} or null,
+ "billing": [{{"label": "", "amount": int, "status": "collected" | "quoted"}}],
+ "lab_work": [{{"work": "", "teeth": [int], "shade": "", "lab_name": ""}}]}}
+Alerts are only medical risks that matter for dental treatment: allergies, blood thinners, diabetes, blood pressure,
+pregnancy, heart disease, bisphosphonates, asthma, epilepsy."""
 
-async def extract_financial_transactions(text_transcript: str, specialty: str | None = None) -> list:
-    """Takes a Visit Note and classifies numbers as Quotes or Payments purely via LLM logic."""
-    prompt = f"""
-    Analyze this clinical note. Extract any financial variables.
-    Snap the treatment name to the closest entry in this catalogue where possible:
-    {procedure_vocabulary(specialty)}
 
-    Return strictly JSON in this exact array format:
-    [{{"treatment": "Scaling", "amount": 500, "status": "collected"}}, {{"treatment": "Root Canal Crown", "amount": 2000, "status": "quoted"}}]
-    If no money is mentioned, return an empty array [].
-    
-    Transcript: {text_transcript}
-    """
-    
-    messages = [
-        {"role": "system", "content": "You are a precise data-extraction AI. Output ONLY valid JSON arrays. No intro text, no markdown block wrappers."},
-        {"role": "user", "content": prompt}
+def _str(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _teeth(values) -> list[int]:
+    out = []
+    for v in values or []:
+        try:
+            t = int(v)
+        except (TypeError, ValueError):
+            continue
+        if t in dental.VALID_TEETH and t not in out:
+            out.append(t)
+    return out
+
+
+def _codes(values) -> list[str]:
+    return [c for c in dict.fromkeys(values or []) if isinstance(c, str) and c in dental.PROCEDURE_LABELS]
+
+
+def merge_analysis(raw: dict, rules: dict, today: date) -> dict:
+    """AI output is checked against the deterministic pass: invalid teeth, unknown codes and bad amounts are dropped."""
+    out = dict(rules)
+    if raw.get("intent") in ("note", "question", "appointment"):
+        out["intent"] = raw["intent"]
+    out["patient_name"] = _str(raw.get("patient_name")) or rules["patient_name"]
+    raw_note = raw.get("note") if isinstance(raw.get("note"), dict) else {}
+    out["note"] = {k: _str(raw_note.get(k)) or rules["note"][k] for k in rules["note"]}
+    out["teeth"] = _teeth(list(raw.get("teeth") or []) + rules["teeth"])
+    out["procedures"] = _codes(list(raw.get("procedures") or []) + rules["procedures"])
+    out["planned_procedures"] = [
+        c for c in _codes(list(raw.get("planned_procedures") or []) + rules["planned_procedures"])
+        if c not in out["procedures"]
     ]
-    
+    meds = []
+    for m in raw.get("medications") or []:
+        if isinstance(m, dict) and _str(m.get("drug")):
+            days = m.get("days")
+            meds.append({
+                "drug": _str(m.get("drug")),
+                "dose": _str(m.get("dose")),
+                "frequency": _str(m.get("frequency")),
+                "days": days if isinstance(days, int) and 0 < days < 120 else None,
+                "notes": _str(m.get("notes")),
+            })
+    out["medications"] = meds or rules["medications"]
+    alerts, seen = [], set()
+    for a in list(raw.get("alerts") or []) + rules["alerts"]:
+        if isinstance(a, dict) and _str(a.get("label")) and a.get("severity") in ("high", "medium", "low"):
+            key = a["label"].strip().lower()
+            if key not in seen:
+                seen.add(key)
+                alerts.append({"label": a["label"].strip(), "severity": a["severity"]})
+    out["alerts"] = alerts
+    nxt = raw.get("next_appointment")
+    if isinstance(nxt, dict) and _str(nxt.get("when")):
+        when = dental.parse_when(nxt["when"], today)
+        if when:
+            raw_time = _str(nxt.get("time"))
+            out["next_appointment"] = {
+                "date": when.isoformat(),
+                "time": raw_time if re.fullmatch(r"\d{2}:\d{2}", raw_time) else dental.parse_time(nxt["when"]),
+                "reason": _str(nxt.get("reason")) or "Review",
+            }
+    billing = []
+    for b in raw.get("billing") or []:
+        if isinstance(b, dict) and isinstance(b.get("amount"), (int, float)) and 50 <= b["amount"] <= 1_000_000:
+            billing.append({
+                "label": _str(b.get("label")) or "Treatment",
+                "amount": int(b["amount"]),
+                "status": b.get("status") if b.get("status") in ("collected", "quoted") else "quoted",
+            })
+    out["billing"] = billing or rules["billing"]
+    lab = []
+    for item in raw.get("lab_work") or []:
+        if isinstance(item, dict) and _str(item.get("work")):
+            lab.append({
+                "work": _str(item.get("work")),
+                "teeth": _teeth(item.get("teeth")) or out["teeth"],
+                "shade": _str(item.get("shade")).upper(),
+                "lab_name": _str(item.get("lab_name")),
+            })
+    out["lab_work"] = lab or rules["lab_work"]
+    return out
+
+
+async def analyze(transcript: str, today: date) -> dict:
+    rules = dental.analyze_rules(transcript, today)
+    rules["engine"] = "rules"
+    if not enabled() or not transcript.strip():
+        return rules
+    system = _ANALYZE_SYSTEM.format(
+        clinician=clinician(),
+        today=today.isoformat(),
+        terms=domain_terms(),
+        codes=", ".join(f"{c} ({label})" for c, label in dental.PROCEDURE_LABELS.items()),
+    )
     try:
-        response = await get_groq_client().chat.completions.create(model="llama-3.1-8b-instant", messages=messages, temperature=0.0)
-        raw_text = response.choices[0].message.content.strip()
-        # Clean off markdown logic if Llama hallucinates them
-        if raw_text.startswith("```"): raw_text = raw_text.split("\n", 1)[1].rsplit("```", 1)[0]
-        return json.loads(raw_text)
-    except Exception as e:
-        print(f"Financial Extraction Failed: {e}")
-        return []
+        raw = await _chat_json(system, transcript)
+    except Exception as exc:
+        print(f"AI analysis failed, using rules: {exc}")
+        rules["ai_error"] = str(exc)[:200]
+        return rules
+    merged = merge_analysis(raw, rules, today)
+    merged["engine"] = "ai+rules"
+    return merged
 
-async def generate_sql_trend(human_query: str) -> str:
-    """Safely constructs READ-ONLY analytics queries."""
-    prompt = f"""
-    You are a PostgreSQL expert. The user wants a trend graph for: '{human_query}'.
-    We have a table `financials` with columns: `date` (timestamp), `amount_collected` (float), `treatment` (string).
-    
-    Write a raw SELECT SQL query that maps this. Usually you should GROUP BY DATE(date).
-    Example Output: SELECT DATE(date) as day, SUM(amount_collected) as value FROM financials GROUP BY DATE(date) ORDER BY day ASC;
-    
-    Return ONLY the raw SQL string. Do NOT write anything else.
-    """
-    
-    messages = [{"role": "system", "content": "Return solely SQL."}, {"role": "user", "content": prompt}]
-    
-    response = await get_groq_client().chat.completions.create(model="llama-3.1-8b-instant", messages=messages, temperature=0.0)
-    return response.choices[0].message.content.strip()
 
+async def patient_summary(
+    note: dict, procedures: list[str], teeth: list[int], medications: list[dict], next_visit: str | None,
+    language: str, first_name: str,
+) -> dict:
+    out = {"en": dental.summary_template(note, procedures, teeth, medications, next_visit)}
+    if not enabled():
+        return out
+    lang = language if language in LANGUAGES else "en"
+    system = (
+        "You write short, warm visit summaries for dental patients in India. Use plain words a grandparent would "
+        "understand, no jargon and no new medical facts. Keep every medicine, dose and date exactly as given. "
+        "4 to 7 short sentences, including the care instructions. Address the patient by first name. "
+        f'Return JSON {{"en": "English summary", "{lang}": "the same summary in {LANGUAGES[lang]} script"}}.'
+    )
+    payload = {
+        "patient": first_name,
+        "visit": note,
+        "procedures": [dental.PROCEDURE_LABELS.get(c, c) for c in procedures],
+        "teeth": teeth,
+        "medicines": medications,
+        "care_instructions": dental.care_instructions(procedures),
+        "next_visit": next_visit,
+    }
+    try:
+        raw = await _chat_json(system, json.dumps(payload, ensure_ascii=False), temperature=0.3)
+    except Exception as exc:
+        print(f"Summary generation failed, using template: {exc}")
+        return out
+    for key in {"en", lang}:
+        if _str(raw.get(key)):
+            out[key] = raw[key].strip()
+    return out
+
+
+_HANDWRITING_PROMPT = """This is a photo of a handwritten dental case sheet from an Indian clinic. Transcribe it faithfully.
+Return JSON only:
+{"patient": {"name": "", "age": int or null, "sex": "", "phone": "", "file_no": ""},
+ "entries": [{"date": "as written", "text": "exact transcription of this dated entry", "teeth": [int], "amount": int or null}],
+ "raw_text": "the full page, line by line",
+ "legibility": "good" | "fair" | "poor"}
+Dental shorthand you will see: c/o, o/e, RCT, XLA, IOPA, OPG, Rx, BD, TDS, # for tooth. Teeth may be written in Palmer
+notation (a cross with numbers 1-8 in a quadrant); convert them to FDI numbers. Dates are usually DD/MM/YY.
+If a word is unreadable write [?]. Never guess names, drugs or amounts."""
+
+
+def _norm_entry_date(raw: str) -> str:
+    if not raw:
+        return ""
+    parsed = dateparser.parse(raw, settings={"DATE_ORDER": "DMY", "PREFER_DAY_OF_MONTH": "first"})
+    return parsed.date().isoformat() if parsed else ""
+
+
+async def read_handwritten(image: bytes) -> dict:
+    if not enabled():
+        raise AIUnavailable("Reading handwriting needs GROQ_API_KEY. The page is saved; type it in on the review screen.")
+    jpeg = storage.downscale_jpeg(image, max_px=1800)
+    content = [
+        {"type": "text", "text": _HANDWRITING_PROMPT},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+    ]
+    try:
+        resp = await _groq().chat.completions.create(
+            model=config.GROQ_VISION_MODEL,
+            messages=[{"role": "user", "content": content}],
+            temperature=0.0,
+            response_format={"type": "json_object"},
+        )
+    except Exception:
+        resp = await _groq().chat.completions.create(
+            model=config.GROQ_VISION_MODEL, messages=[{"role": "user", "content": content}], temperature=0.0
+        )
+    raw = _parse_json(resp.choices[0].message.content)
+    patient = raw.get("patient") if isinstance(raw.get("patient"), dict) else {}
+    entries = []
+    for e in raw.get("entries") or []:
+        if not isinstance(e, dict) or not _str(e.get("text")):
+            continue
+        text = _str(e.get("text"))
+        amount = e.get("amount")
+        entries.append({
+            "date": _norm_entry_date(_str(e.get("date"))),
+            "date_written": _str(e.get("date")),
+            "text": text,
+            "teeth": _teeth(list(e.get("teeth") or []) + dental.extract_teeth(text)),
+            "procedures": dental.structure_note(text)[1],
+            "amount": int(amount) if isinstance(amount, (int, float)) and amount > 0 else None,
+        })
+    age = patient.get("age")
+    return {
+        "patient": {
+            "name": _str(patient.get("name")),
+            "age": age if isinstance(age, int) and 0 < age < 120 else None,
+            "sex": _str(patient.get("sex")),
+            "phone": _str(patient.get("phone")),
+            "file_no": _str(patient.get("file_no")),
+        },
+        "entries": entries,
+        "raw_text": _str(raw.get("raw_text")),
+        "legibility": raw.get("legibility") if raw.get("legibility") in ("good", "fair", "poor") else "fair",
+    }
+
+
+async def answer_question(question: str, notes: list[dict]) -> str:
+    if not notes:
+        return "I could not find anything about that in the notes."
+    if not enabled():
+        top = notes[0]
+        return f"Closest note ({top['date']}, {top['patient_name']}): {top['text'][:400]}"
+    context = "\n\n".join(f"[{n['date']}] {n['patient_name']}: {n['text']}" for n in notes)
+    system = (
+        f"You help a {clinician()} search their own clinic notes. Answer only from the notes below, in one to three "
+        "sentences, and cite the date in square brackets like [2026-03-12]. If the notes do not answer the question, "
+        "say so plainly.\n\nNotes:\n" + context
+    )
+    try:
+        resp = await _groq().chat.completions.create(
+            model=config.GROQ_TEXT_MODEL,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": question}],
+            temperature=0.1,
+        )
+        return resp.choices[0].message.content.strip()
+    except Exception as exc:
+        print(f"Answering failed: {exc}")
+        top = notes[0]
+        return f"Closest note ({top['date']}, {top['patient_name']}): {top['text'][:400]}"
