@@ -12,6 +12,7 @@ interface Toast {
 
 const ToastContext = createContext<(message: string, tone?: ToastTone) => void>(() => {});
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useToast = () => useContext(ToastContext);
 
 const ICONS: Record<ToastTone, ReactNode> = {
