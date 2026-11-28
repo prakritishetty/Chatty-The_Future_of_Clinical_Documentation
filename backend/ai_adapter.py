@@ -5,6 +5,8 @@ from groq import AsyncGroq
 from dotenv import load_dotenv
 import dateparser
 
+from specialty import clinician, procedure_vocabulary, domain_terms
+
 load_dotenv()
 
 # Initialize the Groq Client (which automatically finds GROQ_API_KEY in your .env)
@@ -51,10 +53,11 @@ import json # Ensure this is at the top of the file
 #         print(f"Intent Extraction Error: {e}")
 #         # Safe Fallback
 #         return {"intent": "none", "patient_name": None} 
-async def analyze_transcript(transcript: str) -> dict:
+async def analyze_transcript(transcript: str, specialty: str | None = None) -> dict:
     try:
         system_prompt = (
-            "You are a highly precise clinical router. You receive a voice transcript from a dentist.\n"
+            f"You are a highly precise clinical router. You receive a voice transcript from a {clinician(specialty)}.\n"
+            f"Domain terms you may encounter: {domain_terms(specialty)}.\n"
             "Task 1: Determine the intent. Options are: 'query', 'update', 'reminder', 'calendar', 'finance'.\n"
             "Task 2: Extract the full name of the patient being referenced (or null).\n"
             "Task 3: If intent is 'calendar' or 'reminder', extract the spoken date or time (e.g. 'next Thursday', 'in two weeks') into 'date_expression'. Otherwise null.\n"
@@ -147,11 +150,12 @@ async def transcribe_audio(audio_base64: str) -> str:
         print(f"STT Error: {e}")
         return f"System Error: Could not transcribe audio."
 
-async def query_llm_with_rag(query: str, context: str) -> str:
+async def query_llm_with_rag(query: str, context: str, specialty: str | None = None) -> str:
     """Feeds the Supabase Vector context into Llama3-70b to answer the doctor's query."""
     try:
         system_prompt = (
-            "You are a highly precise Dental AI assistant. Answer the doctor's question using ONLY "
+            f"You are a highly precise clinical AI assistant supporting a {clinician(specialty)}. "
+            "Answer the doctor's question using ONLY "
             "the provided clinical context. If the answer is not in the context, strictly say 'Information not found in patient history.'\n\n"
             f"Clinical Context:\n{context}"
         )
@@ -171,10 +175,13 @@ async def query_llm_with_rag(query: str, context: str) -> str:
         print(f"LLM Error: {e}")
         return "System Breakdown: Could not reach Reasoning Engine."
 
-async def extract_financial_transactions(text_transcript: str) -> list:
+async def extract_financial_transactions(text_transcript: str, specialty: str | None = None) -> list:
     """Takes a Visit Note and classifies numbers as Quotes or Payments purely via LLM logic."""
     prompt = f"""
-    Analyze this clinical note. Extract any financial variables. 
+    Analyze this clinical note. Extract any financial variables.
+    Snap the treatment name to the closest entry in this catalogue where possible:
+    {procedure_vocabulary(specialty)}
+
     Return strictly JSON in this exact array format:
     [{{"treatment": "Scaling", "amount": 500, "status": "collected"}}, {{"treatment": "Root Canal Crown", "amount": 2000, "status": "quoted"}}]
     If no money is mentioned, return an empty array [].
@@ -188,7 +195,7 @@ async def extract_financial_transactions(text_transcript: str) -> list:
     ]
     
     try:
-        response = client.chat.completions.create(model="llama3-8b-8192", messages=messages, temperature=0.0)
+        response = await get_groq_client().chat.completions.create(model="llama-3.1-8b-instant", messages=messages, temperature=0.0)
         raw_text = response.choices[0].message.content.strip()
         # Clean off markdown logic if Llama hallucinates them
         if raw_text.startswith("```"): raw_text = raw_text.split("\n", 1)[1].rsplit("```", 1)[0]
@@ -211,6 +218,6 @@ async def generate_sql_trend(human_query: str) -> str:
     
     messages = [{"role": "system", "content": "Return solely SQL."}, {"role": "user", "content": prompt}]
     
-    response = client.chat.completions.create(model="llama3-8b-8192", messages=messages, temperature=0.0)
+    response = await get_groq_client().chat.completions.create(model="llama-3.1-8b-instant", messages=messages, temperature=0.0)
     return response.choices[0].message.content.strip()
 

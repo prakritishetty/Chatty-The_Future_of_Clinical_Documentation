@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+sqlalchemy[asyncio]
+asyncpg
+pgvector
+python-dotenv
+groq
+dateparser
+fastembed
+huggingface_hub

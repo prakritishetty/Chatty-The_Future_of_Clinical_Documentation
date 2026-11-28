@@ -1,103 +1,161 @@
 import { useState, useEffect } from 'react';
-import { Activity, MousePointer2 } from 'lucide-react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Area, AreaChart } from 'recharts';
+import { clinic } from '../config/specialty';
+import { useToast } from '../ui/Toast';
 
 export default function TrendsView() {
+  const notify = useToast();
   const [trends, setTrends] = useState({ total_patients: 0, revenue: 0 });
   const [customQuery, setCustomQuery] = useState("");
-  const [customData, setCustomData] = useState<any[] | null>(null);
+  const [customData, setCustomData] = useState<Record<string, unknown>[] | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
   const [chartMode, setChartMode] = useState<"week" | "month">("week");
-  
-  // NOTE: This will be dynamic based on PostgreSQL dates!
-  const mockChartData = [
-      { name: 'Mon', revenue: 12000 },
-      { name: 'Tue', revenue: 19000 },
-      { name: 'Wed', revenue: 15500 },
-      { name: 'Thu', revenue: 24000 },
-      { name: 'Fri', revenue: 29000 },
-  ];
+
+  // NOTE: replace with the PostgreSQL-backed series once /api/trends returns a time axis.
+  const chartData = chartMode === 'week'
+    ? [
+        { name: 'Mon', revenue: 12000 },
+        { name: 'Tue', revenue: 19000 },
+        { name: 'Wed', revenue: 15500 },
+        { name: 'Thu', revenue: 24000 },
+        { name: 'Fri', revenue: 29000 },
+        { name: 'Sat', revenue: 33000 },
+      ]
+    : [
+        { name: 'Week 1', revenue: 86000 },
+        { name: 'Week 2', revenue: 94500 },
+        { name: 'Week 3', revenue: 78000 },
+        { name: 'Week 4', revenue: 112000 },
+      ];
 
   useEffect(() => {
-     fetch('http://localhost:8888/api/trends')
-       .then(res => res.json())
-       .then(data => setTrends(data))
-       .catch(e => console.error(e));
+    fetch(`${clinic.apiBase}/api/trends`)
+      .then(res => res.json())
+      .then(data => setTrends(data))
+      .catch(e => console.error(e));
   }, []);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-        <h2 style={{ color: 'var(--accent-purple)', display: 'flex', alignItems: 'center', gap: '10px', margin: 0 }}>
-            <Activity size={28}/> Clinical Analytics & Revenue
-        </h2>
+    <div className="page" style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
+      <div>
+        <p className="eyebrow">Practice intelligence</p>
+        <h1 style={{ marginTop: '0.375rem' }}>Revenue analytics</h1>
+      </div>
 
-        {/* Top Metric Cards (INR) */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1.5rem' }}>
-             <div className="glass-panel" style={{ padding: '1.5rem', borderLeft: '4px solid var(--accent-blue)' }}>
-                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', textTransform: 'uppercase', marginBottom: '8px' }}>Global Pipeline</p>
-                 <h1 style={{ margin: 0, fontSize: '2.5rem', color: 'var(--text-primary)' }}>{trends.total_patients}</h1>
-             </div>
-             <div className="glass-panel" style={{ padding: '1.5rem', borderLeft: '4px solid var(--accent-teal)' }}>
-                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', textTransform: 'uppercase', marginBottom: '8px' }}>Total Collections</p>
-                 <h1 style={{ margin: 0, fontSize: '2.5rem', color: 'var(--accent-teal)' }}>₹{trends.revenue.toLocaleString()}</h1>
-             </div>
-             <div className="glass-panel" style={{ padding: '1.5rem', borderLeft: '4px solid var(--accent-red)' }}>
-                 <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', textTransform: 'uppercase', marginBottom: '8px' }}>Market Outstanding</p>
-                 <h1 style={{ margin: 0, fontSize: '2.5rem', color: 'var(--accent-red)' }}>₹0</h1>
-             </div>
+      <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.25rem' }}>
+        <div className="stat">
+          <p className="eyebrow">Patients on file</p>
+          <div className="stat-value">{trends.total_patients}</div>
+          <p className="stat-note">Across all time</p>
+        </div>
+        <div className="stat stat-success">
+          <p className="eyebrow">Total collections</p>
+          <div className="stat-value" style={{ color: 'var(--success)' }}>₹{trends.revenue.toLocaleString('en-IN')}</div>
+          <p className="stat-note">Cash received</p>
+        </div>
+        <div className="stat stat-gold">
+          <p className="eyebrow">Outstanding quotes</p>
+          <div className="stat-value gold-text">₹0</div>
+          <p className="stat-note">Quoted, not yet collected</p>
+        </div>
+      </div>
+
+      <section className="card card-pad-lg" style={{ height: '420px', display: 'flex', flexDirection: 'column' }}>
+        <div className="flex-between" style={{ marginBottom: '1.5rem' }}>
+          <div>
+            <p className="eyebrow">Revenue trajectory</p>
+            <h2 style={{ marginTop: '0.25rem' }}>Collections in ₹</h2>
+          </div>
+          <div className="segmented">
+            <button data-active={chartMode === 'week'} onClick={() => setChartMode('week')}>Week</button>
+            <button data-active={chartMode === 'month'} onClick={() => setChartMode('month')}>Month</button>
+          </div>
         </div>
 
-        {/* The Recharts Dynamic Grid */}
-        <div className="glass-panel" style={{ padding: '2rem', height: '400px', display: 'flex', flexDirection: 'column' }}>
-            <div className="flex-between" style={{ marginBottom: '1.5rem' }}>
-                <h3 style={{ margin: 0, color: 'var(--text-primary)' }}>Revenue Trajectory (INR)</h3>
-                <div style={{ display: 'flex', gap: '10px' }}>
-                    <button className="glass-pill" style={{ background: 'var(--accent-blue)', color: 'white', border: 'none', cursor: 'pointer' }}>Week</button>
-                    <button className="glass-pill" style={{ background: 'rgba(0,0,0,0.05)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)', cursor: 'pointer' }}>Month</button>
-                </div>
-            </div>
-
-            <div style={{ flex: 1, width: '100%' }}>
-                <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={mockChartData} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,0,0,0.05)" />
-                        <XAxis dataKey="name" stroke="var(--text-secondary)" fontSize={12} />
-                        <YAxis stroke="var(--text-secondary)" fontSize={12} tickFormatter={(val) => `₹${val/1000}k`}/>
-                        <Tooltip contentStyle={{ background: 'rgba(255,255,255,0.9)', borderRadius: '8px', border: '1px solid var(--accent-blue)', fontWeight: 'bold' }} />
-                        <Line type="monotone" dataKey="revenue" stroke="var(--accent-blue)" strokeWidth={4} dot={{ r: 6, fill: 'var(--accent-blue)' }} activeDot={{ r: 8 }} />
-                    </LineChart>
-                </ResponsiveContainer>
-            </div>
-
-            <div className="glass-panel" style={{ padding: '2rem', marginTop: '1rem', borderLeft: '4px solid var(--accent-purple)' }}>
-            <h3 style={{ margin: 0, color: 'var(--text-primary)', marginBottom: '1rem' }}>Ask your AI for a Custom SQL Trend</h3>
-            <div style={{ display: 'flex', gap: '1rem' }}>
-                <input 
-                    type="text" 
-                    value={customQuery}
-                    onChange={(e) => setCustomQuery(e.target.value)}
-                    placeholder="e.g., 'Show me revenue grouped by treatment type'" 
-                    style={{ flex: 1, padding: '12px', borderRadius: '8px', border: '1px solid var(--glass-border)', background: 'rgba(255,255,255,0.7)', color: 'var(--text-primary)', outline: 'none' }}
-                />
-                <button onClick={async () => {
-                    setCustomData(null);
-                    const res = await fetch('http://localhost:8888/api/custom-trends', {
-                        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ query: customQuery })
-                    });
-                    const d = await res.json();
-                    if (d.data) setCustomData(d.data);
-                    else alert(d.error || "Failed finding trend.");
-                }} className="glass-pill" style={{ background: 'var(--accent-purple)', color: 'white', border: 'none', cursor: 'pointer', fontWeight: 'bold' }}>
-                    Generate Trend
-                </button>
-            </div>
-            {customData && (
-                <div style={{ marginTop: '2rem', background: 'rgba(0,0,0,0.03)', padding: '1.5rem', borderRadius: '8px' }}>
-                    <p style={{ fontWeight: 'bold', color: 'var(--text-secondary)', marginBottom: '1rem' }}>Live SQL Output:</p>
-                    <pre style={{ color: 'var(--accent-blue)', overflowX: 'auto' }}>{JSON.stringify(customData, null, 2)}</pre>
-                </div>
-            )}
+        <div style={{ flex: 1, width: '100%' }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chartData} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+              <defs>
+                <linearGradient id="revFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--blue-bright)" stopOpacity={0.28} />
+                  <stop offset="100%" stopColor="var(--blue-bright)" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="4 6" stroke="var(--line)" vertical={false} />
+              <XAxis dataKey="name" stroke="var(--ink-400)" fontSize={12} tickLine={false} axisLine={false} dy={8} />
+              <YAxis stroke="var(--ink-400)" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(val) => `₹${val / 1000}k`} />
+              <Tooltip
+                cursor={{ stroke: 'var(--blue-light)', strokeWidth: 1, strokeDasharray: '4 4' }}
+                contentStyle={{
+                  background: 'var(--white)',
+                  borderRadius: 'var(--r-md)',
+                  border: '1px solid var(--line)',
+                  boxShadow: 'var(--shadow-lg)',
+                  fontFamily: 'var(--font-sans)',
+                  fontSize: '0.8125rem',
+                }}
+                formatter={(value) => [`₹${Number(value).toLocaleString('en-IN')}`, 'Collected']}
+              />
+              <Area type="monotone" dataKey="revenue" stroke="none" fill="url(#revFill)" />
+              <Line
+                type="monotone"
+                dataKey="revenue"
+                stroke="var(--navy)"
+                strokeWidth={2.5}
+                dot={{ r: 3, fill: 'var(--white)', stroke: 'var(--navy)', strokeWidth: 2 }}
+                activeDot={{ r: 6, fill: 'var(--gold)', stroke: 'var(--white)', strokeWidth: 2 }}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
         </div>
+      </section>
+
+      <section className="card card-accent card-pad-lg">
+        <p className="eyebrow">Ask in plain English</p>
+        <h2 style={{ margin: '0.25rem 0 1.25rem' }}>Build a custom trend</h2>
+
+        <div style={{ display: 'flex', gap: '0.75rem' }}>
+          <input
+            className="input"
+            type="text"
+            value={customQuery}
+            onChange={(e) => setCustomQuery(e.target.value)}
+            placeholder="e.g. revenue grouped by treatment type this quarter"
+            onKeyDown={(e) => { if (e.key === 'Enter') void runQuery(); }}
+          />
+          <button className="btn btn-primary" disabled={isGenerating} onClick={() => void runQuery()}>
+            {isGenerating ? 'Generating…' : 'Generate'}
+          </button>
         </div>
+
+        {customData && (
+          <div style={{ marginTop: '1.5rem', background: 'var(--surface-sunken)', padding: '1.25rem', borderRadius: 'var(--r-md)', border: '1px solid var(--line)' }}>
+            <p className="eyebrow" style={{ marginBottom: '0.75rem' }}>Result</p>
+            <pre style={{ color: 'var(--navy)', overflowX: 'auto', fontSize: '0.8125rem', lineHeight: 1.6 }}>
+              {JSON.stringify(customData, null, 2)}
+            </pre>
+          </div>
+        )}
+      </section>
     </div>
   );
+
+  async function runQuery() {
+    if (!customQuery.trim()) return;
+    setCustomData(null);
+    setIsGenerating(true);
+    try {
+      const res = await fetch(`${clinic.apiBase}/api/custom-trends`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: customQuery })
+      });
+      const d = await res.json();
+      if (d.data) setCustomData(d.data);
+      else notify(d.error || 'Could not build that trend.', 'error');
+    } catch {
+      notify('Analytics engine unreachable.', 'error');
+    }
+    setIsGenerating(false);
+  }
 }
