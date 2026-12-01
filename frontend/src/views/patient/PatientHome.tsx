@@ -93,25 +93,24 @@ export default function PatientHome() {
         </h1>
       </div>
 
-      {data.upcoming.length ? (
-        data.upcoming.map((a) => (
-          <div key={a.id} className="pcard pcard-navy">
-            <CalendarClock size={22} />
-            <div>
-              <p className="eyebrow">{a.status === 'requested' ? 'Requested — waiting for confirmation' : 'Your next visit'}</p>
-              <h2>{day(a.starts_at, { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
-              <p>
-                {clock(a.starts_at)}
-                {a.reason && ` · ${a.reason}`}
-              </p>
-            </div>
+      {data.upcoming.map((a) => (
+        <div key={a.id} className="pcard pcard-navy">
+          <CalendarClock size={22} />
+          <div>
+            <p className="eyebrow">{a.status === 'requested' ? 'Requested — waiting for confirmation' : 'Your next visit'}</p>
+            <h2>{day(a.starts_at, { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
+            <p>
+              {clock(a.starts_at)}
+              {a.reason && ` · ${a.reason}`}
+            </p>
           </div>
-        ))
-      ) : (
+        </div>
+      ))}
+      {!data.upcoming.some((a) => a.status === 'requested') && (
         <button className="pcard pcard-action" onClick={() => setRequesting(true)}>
           <CalendarPlus size={22} />
           <span>
-            <strong>Book a visit</strong>
+            <strong>{data.upcoming.length ? 'Book another visit' : 'Book a visit'}</strong>
             <span className="muted">Pick a day; the clinic confirms.</span>
           </span>
         </button>

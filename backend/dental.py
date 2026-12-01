@@ -105,7 +105,7 @@ _FREQ = [
 ]
 
 _SECTIONS = [
-    ("plan", r"\b(plan|planned|advised|advise|will (do|start|place|need|take|come)|next (visit|sitting|appointment)|review|recall|follow[- ]?up|recommend\w*|suggest\w*|needs?|to be done|quoted|estimate)\b"),
+    ("plan", r"\b(plan|planned|advised|advise|will (do|start|place|need|take|come)|next (visit|sitting|appointment)|review|recall|follow[- ]?up|recommend\w*|suggest\w*|needs?|to be done|quoted|estimate|book(ed)?|schedul\w*)\b"),
     ("treatment_done", r"\b(done|did|started|completed|performed|placed|extracted|given|administered|cemented|restored|obturated|delivered|fitted|removed|cleaned|irrigated|dressing)\b"),
     ("diagnosis", r"\b(diagnos\w*|impression|pulpitis|periapical|abscess|gingivitis|periodontitis|fractured?|impacted)\b"),
     ("findings", r"\b(o/e|on examination|noted|found|observed|shows?|showed|caries|mobility|mobile|swelling|tender\w*|bleeding|calculus|recession|pockets?|stains?|decay\w*|cavity|cavities|radiograph|iopa|opg)\b"),
@@ -300,28 +300,49 @@ def extract_lab_work(text: str, teeth: list[int]) -> list[dict]:
     }]
 
 
+_WHEN_START = re.compile(
+    r"^(in|next|this|coming|tomorrow|day|a|one|two|three|four|five|six|\d{1,2}(st|nd|rd|th)?|\d{1,2}[/.-]\d{1,2}([/.-]\d{2,4})?"
+    r"|(mon|tue|tues|wed|wednes|thu|thur|thurs|fri|sat|satur|sun)(day)?"
+    r"|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)$"
+)
+
+
 def parse_when(phrase: str, today: date) -> date | None:
     if not phrase:
         return None
-    cleaned = re.sub(r"\bafter\b", "in", phrase.lower())
+    cleaned = re.sub(r"\bat\s+\d{1,2}(:\d{2})?\s*(am|pm)?\b", " ", phrase.lower())
+    cleaned = re.sub(r"\bafter\s+(?=(\d|an?\b|one|two|three|four|five|six|seven|eight|nine|ten|few))", "in ", cleaned)
     cleaned = re.sub(r"\b(on|by|for|the|at)\b", " ", cleaned)
     cleaned = re.sub(r"\b\d{1,2}(:\d{2})?\s*(am|pm)\b", " ", cleaned)
     words = cleaned.split()
     base = datetime.combine(today, time(9, 0))
     settings = {"PREFER_DATES_FROM": "future", "RELATIVE_BASE": base}
-    for n in range(min(len(words), 5), 0, -1):
-        parsed = dateparser.parse(" ".join(words[:n]), languages=["en"], settings=settings)
-        if parsed and parsed.date() >= today:
-            return parsed.date()
+    # The date can follow other words ("book Meera for crown cementation next Thursday").
+    for start in range(len(words)):
+        if start and not _WHEN_START.match(words[start]):
+            continue
+        for n in range(min(len(words) - start, 5), 0, -1):
+            if n == 1 and words[start].isdigit():
+                continue
+            parsed = dateparser.parse(" ".join(words[start:start + n]), languages=["en"], settings=settings)
+            if parsed and parsed.date() > today:
+                return parsed.date()
     return None
 
 
 def parse_time(phrase: str) -> str | None:
-    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", phrase.lower())
-    if not m:
-        return None
-    hour = int(m.group(1)) % 12 + (12 if m.group(3) == "pm" else 0)
-    return f"{hour:02d}:{int(m.group(2) or 0):02d}"
+    low = phrase.lower()
+    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", low)
+    if m:
+        hour = int(m.group(1)) % 12 + (12 if m.group(3) == "pm" else 0)
+        return f"{hour:02d}:{int(m.group(2) or 0):02d}"
+    m = re.search(r"\bat\s+(\d{1,2})(?::(\d{2}))?\b(?!\s*(mm|mg|ml|%|days?|weeks?|months?))", low)
+    if m and int(m.group(1)) <= 12 and int(m.group(2) or 0) < 60:
+        hour = int(m.group(1))
+        # Clinic hours: "at 5" means 5 in the evening, "at 10" the morning.
+        hour += 12 if 1 <= hour <= 8 else 0
+        return f"{hour:02d}:{int(m.group(2) or 0):02d}"
+    return None
 
 
 def extract_next_visit(text: str, today: date) -> dict | None:
@@ -360,7 +381,7 @@ def guess_name(text: str) -> str | None:
     patterns = [
         r"\b(?:patient|pt\.?)\s*(?:name\s*)?(?:is|:)?\s+((?:[A-Z][a-z]+)(?:\s+[A-Z][a-z]+){0,2})",
         r"^\s*(?:(?:Mr|Mrs|Ms|Miss|Master|Baby|Smt|Shri)\.?\s+)?((?:[A-Z][a-z]+)(?:\s+[A-Z][a-z]+){0,2})\s*(?:,|came|is|was|has|had|presented|reported|aged|age|visited|\d)",
-        r"\b(?:for|book|booked|of|with|did for|done for)\s+(?:(?:Mr|Mrs|Ms|Miss|Master|Baby|Smt|Shri)\.?\s+)?((?:[A-Z][a-z]+)(?:\s+[A-Z][a-z]+)?)",
+        r"\b(?i:for|book|booked|of|with|did for|done for)\s+(?:(?:Mr|Mrs|Ms|Miss|Master|Baby|Smt|Shri)\.?\s+)?((?:[A-Z][a-z]+)(?:\s+[A-Z][a-z]+)?)",
     ]
     for pattern in patterns:
         for m in re.finditer(pattern, text):

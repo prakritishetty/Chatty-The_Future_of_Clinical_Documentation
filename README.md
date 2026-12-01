@@ -179,7 +179,7 @@ to be typed in, with the same matching and date carry-over.
 
 ```bash
 cd backend
-pytest -m "not slow"     # 47 tests: rules engine, diary dates, NVIDIA calls (mocked), audio, storage + backups, API flows
+pytest -m "not slow"     # 49 tests: rules engine, diary dates, NVIDIA calls (mocked), audio, storage + backups, API flows
 pytest -m slow           # 2 blind 3D reconstructions of a synthetic arch (about 80 s)
 ruff check --select F,E9 .
 cd ../frontend && npx tsc -b && npx eslint src

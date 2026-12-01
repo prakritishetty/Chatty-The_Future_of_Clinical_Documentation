@@ -53,6 +53,22 @@ def test_next_visit_weekday():
     assert date.fromisoformat(nv["date"]) > TODAY
 
 
+def test_booking_sentence_with_name_before_the_date():
+    text = "Book Meera for crown cementation next Thursday at 5"
+    nv = dental.extract_next_visit(text, TODAY)
+    assert nv == {"date": "2026-12-03", "time": "17:00", "reason": "Crown"}
+    assert dental.extract_next_visit("Book Ramesh at 10 next Monday for RCT", TODAY) == {
+        "date": "2026-11-30", "time": "10:00", "reason": "Root Canal Treatment"}
+    assert dental.guess_name(text) == "Meera"
+    _, done, planned = dental.structure_note(text)
+    assert done == [] and planned == ["crown"]
+
+
+def test_numbers_that_are_not_dates_or_times():
+    assert dental.extract_next_visit("Review the crown, 2 mm margin at 36", TODAY) is None
+    assert dental.parse_time("Amoxicillin at 500 mg") is None
+
+
 def test_intent():
     assert dental.detect_intent("What did we do for Anil last time?") == "question"
     assert dental.detect_intent("Book Meera for crown fitting next Thursday at 4 pm") == "appointment"

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Plus, Printer, RefreshCw, Send, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, CalendarPlus, CheckCircle2, Plus, Printer, RefreshCw, Send, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { api, errorText } from '../../api';
 import { useAuth } from '../../auth';
 import type { Alert, BillingItem, Draft, LabWork, Med, NextAppointment, Note, Patient, Visit } from '../../types';
-import { PROCEDURES, PRICE_HINTS, clinicToday, day, firstName, procedureLabel, rupees, whatsappLink } from '../../lib/format';
+import { PROCEDURES, PRICE_HINTS, atClinic, clinicToday, day, firstName, procedureLabel, rupees, whatsappLink } from '../../lib/format';
 import { AlertChips, Field, Spinner } from '../../ui/kit';
 import { PatientPicker } from '../../ui/PatientPicker';
 import { printPrescription } from '../../lib/print';
@@ -149,6 +149,7 @@ export function DraftReview({
   const [lab, setLab] = useState<LabWork[]>(d.lab_work ?? []);
   const [visitDate, setVisitDate] = useState(clinicToday());
   const [busy, setBusy] = useState(false);
+  const [asNote, setAsNote] = useState(false);
 
   useEffect(() => {
     const id = draft.patient_id;
@@ -201,6 +202,68 @@ export function DraftReview({
   const discard = async () => {
     await api.del(`/drafts/${draft.id}`).catch(() => {});
     onDone();
+  };
+
+  const patientSection = (
+    <div className="draft-section">
+      <h4>Patient</h4>
+      {patient ? (
+        <div className="picked">
+          <strong>{patient.name}</strong>
+          <AlertChips alerts={patient.alerts} />
+          <button className="btn btn-ghost btn-sm" onClick={() => setPatient(null)}>
+            Change
+          </button>
+        </div>
+      ) : newName !== null ? (
+        <div className="inline-form">
+          <UserPlus size={16} />
+          <input className="input" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Full name" />
+          <input className="input" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="Mobile (optional)" inputMode="tel" />
+          <button className="icon-btn" onClick={() => setNewName(null)} aria-label="Cancel new patient">
+            <X size={16} />
+          </button>
+        </div>
+      ) : (
+        <>
+          {draft.heard_name && (
+            <p className="muted small">
+              Heard “{draft.heard_name}”{draft.candidates.length ? ' — is it one of these?' : ' — no match on file.'}
+            </p>
+          )}
+          <div className="chips wrap">
+            {draft.candidates.map((c) => (
+              <button key={c.id} className="chip chip-btn" onClick={() => api.get<Patient>(`/patients/${c.id}`).then(setPatient)}>
+                {c.name} {c.phone && <span className="muted">· {c.phone.slice(-4)}</span>} <span className="score">{Math.round(c.score * 100)}%</span>
+              </button>
+            ))}
+            {draft.heard_name && (
+              <button className="chip chip-btn" onClick={() => setNewName(draft.heard_name ?? '')}>
+                <UserPlus size={12} /> New: {draft.heard_name}
+              </button>
+            )}
+          </div>
+          <PatientPicker value={null} onChange={setPatient} allowNew onNew={(name) => setNewName(name)} />
+        </>
+      )}
+    </div>
+  );
+
+  const book = async () => {
+    if (!next?.date || (!patient && !newName)) return;
+    setBusy(true);
+    try {
+      const who = patient ?? (await api.post<Patient>('/patients', { name: newName, phone: newPhone || null }));
+      const time = next.time || '10:00';
+      await api.post('/appointments', { patient_id: who.id, starts_at: atClinic(next.date, time), reason: next.reason || 'Review' });
+      await api.del(`/drafts/${draft.id}`).catch(() => {});
+      notify(`Booked ${who.name} for ${day(next.date, { weekday: 'short', day: 'numeric', month: 'short' })} at ${time}`, 'success');
+      onDone();
+    } catch (e) {
+      notify(errorText(e), 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
   if (draft.intent === 'question') {
@@ -258,6 +321,40 @@ export function DraftReview({
   const quoted = billing.filter((b) => b.status === 'quoted').reduce((s, b) => s + b.amount, 0);
   const collected = billing.filter((b) => b.status === 'collected').reduce((s, b) => s + b.amount, 0);
 
+  if (draft.intent === 'appointment' && !asNote) {
+    const slot = next ?? { date: '', time: '10:00', reason: 'Review' };
+    return (
+      <div className="card draft">
+        <div className="draft-head">
+          <span className="badge badge-blue">
+            <CalendarPlus size={12} /> Booking
+          </span>
+          <p className="draft-q">“{draft.transcript}”</p>
+        </div>
+        {patientSection}
+        <div className="draft-section">
+          <h4>When</h4>
+          <div className="inline-form">
+            <input className="input" type="date" value={slot.date} onChange={(e) => setNext({ ...slot, date: e.target.value })} />
+            <input className="input" type="time" value={slot.time ?? '10:00'} onChange={(e) => setNext({ ...slot, time: e.target.value })} />
+            <input className="input" value={slot.reason} placeholder="Reason" onChange={(e) => setNext({ ...slot, reason: e.target.value })} />
+          </div>
+        </div>
+        <div className="draft-actions">
+          <button className="btn btn-ghost" onClick={discard}>
+            <Trash2 size={15} /> Discard
+          </button>
+          <button className="btn btn-ghost" onClick={() => setAsNote(true)}>
+            It is a visit note
+          </button>
+          <button className="btn btn-primary btn-lg" disabled={busy || !slot.date || (!patient && !newName)} onClick={book}>
+            {busy ? <Spinner /> : <CalendarPlus size={18} />} Book it
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="card draft">
       <div className="draft-head">
@@ -267,48 +364,7 @@ export function DraftReview({
         <span className="muted small">Check it, fix anything, then save. Nothing is saved until you do.</span>
       </div>
 
-      <div className="draft-section">
-        <h4>Patient</h4>
-        {patient ? (
-          <div className="picked">
-            <strong>{patient.name}</strong>
-            <AlertChips alerts={patient.alerts} />
-            <button className="btn btn-ghost btn-sm" onClick={() => setPatient(null)}>
-              Change
-            </button>
-          </div>
-        ) : newName !== null ? (
-          <div className="inline-form">
-            <UserPlus size={16} />
-            <input className="input" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Full name" />
-            <input className="input" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="Mobile (optional)" inputMode="tel" />
-            <button className="icon-btn" onClick={() => setNewName(null)} aria-label="Cancel new patient">
-              <X size={16} />
-            </button>
-          </div>
-        ) : (
-          <>
-            {draft.heard_name && (
-              <p className="muted small">
-                Heard “{draft.heard_name}”{draft.candidates.length ? ' — is it one of these?' : ' — no match on file.'}
-              </p>
-            )}
-            <div className="chips wrap">
-              {draft.candidates.map((c) => (
-                <button key={c.id} className="chip chip-btn" onClick={() => api.get<Patient>(`/patients/${c.id}`).then(setPatient)}>
-                  {c.name} {c.phone && <span className="muted">· {c.phone.slice(-4)}</span>} <span className="score">{Math.round(c.score * 100)}%</span>
-                </button>
-              ))}
-              {draft.heard_name && (
-                <button className="chip chip-btn" onClick={() => setNewName(draft.heard_name ?? '')}>
-                  <UserPlus size={12} /> New: {draft.heard_name}
-                </button>
-              )}
-            </div>
-            <PatientPicker value={null} onChange={setPatient} allowNew onNew={(name) => setNewName(name)} />
-          </>
-        )}
-      </div>
+      {patientSection}
 
       <div className="draft-section">
         <div className="row-between">
