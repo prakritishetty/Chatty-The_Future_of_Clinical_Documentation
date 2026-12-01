@@ -143,7 +143,7 @@ export default function Patients() {
         </div>
       ) : (
         <Empty icon={<Users size={22} />} title={q ? 'No one matches that' : 'No patients yet'}>
-          {q ? 'Try part of the name or the phone number.' : 'Add one, dictate a note, or digitise old case sheets.'}
+          {q ? 'Try part of the name or the phone number.' : 'Add one, dictate a note, or file the old diaries.'}
         </Empty>
       )}
       <NewPatientModal open={adding} onClose={() => setAdding(false)} onCreated={(p) => navigate(`/patients/${p.id}`)} />

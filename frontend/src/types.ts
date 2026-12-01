@@ -48,6 +48,9 @@ export interface Note {
   treatment_done: string;
   plan: string;
   planned?: string[];
+  diary?: string;
+  charged?: number | null;
+  paid?: number | null;
 }
 
 export interface Visit {
@@ -221,30 +224,67 @@ export interface LabCase {
   overdue: boolean;
 }
 
-export interface ImportEntry {
+export interface DiaryEntry {
   date: string;
   date_written?: string;
+  date_source?: 'written' | 'page' | 'entry above' | 'previous page' | 'missing';
+  name: string;
+  phone: string;
   text: string;
   teeth: number[];
   procedures?: string[];
-  amount: number | null;
+  charged: number | null;
+  paid: number | null;
+  candidates?: Candidate[];
+  patient_id?: string | null;
 }
 
-export interface ImportJob {
+export interface DiaryPage {
   id: string;
   status: string;
-  result: {
-    patient?: { name?: string; age?: number | null; sex?: string; phone?: string; file_no?: string };
-    entries?: ImportEntry[];
-    raw_text?: string;
-    legibility?: string;
-    manual?: boolean;
-  };
-  candidates: Candidate[];
-  patient_id: string | null;
+  page_no: number;
+  page_date: string;
+  first_date: string;
+  entries_count: number;
+  manual: boolean;
   error: string | null;
   created_at: string | null;
   document: Doc | null;
+}
+
+export interface DiaryPageDetail extends DiaryPage {
+  result: {
+    page_date?: string;
+    page_date_written?: string;
+    entries?: DiaryEntry[];
+    other_notes?: string[];
+    legibility?: string;
+    manual?: boolean;
+    demo?: boolean;
+  };
+}
+
+export interface DataStatus {
+  storage: { backend: string; where: string };
+  database: string;
+  backup: {
+    places: string[];
+    problem: string | null;
+    every_hours: number;
+    keep: number;
+    last_ok?: { at: string; name: string; bytes: number; files_copied: number; places: string[] } | null;
+    last_error?: { at: string; error: string } | null;
+  };
+  ai: { provider: string; hosted_by_nvidia: boolean; text_model: string; vision_model: string; speech_model: string };
+}
+
+export interface RecoveryKit {
+  clinic: string;
+  key: string;
+  qr_svg: string;
+  storage: string;
+  backup_places: string[];
+  env_name: string;
 }
 
 export interface ScanJob {

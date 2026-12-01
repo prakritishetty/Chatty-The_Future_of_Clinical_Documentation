@@ -44,7 +44,7 @@ export default function Login() {
             <ToothGlyph size={34} />
           </span>
           <h2>Say it once. It is written, filed and remembered.</h2>
-          <p>Voice notes, old case sheets, X-rays, bills and lab work for your clinic, kept on your own server.</p>
+          <p>Voice notes, old diaries, X-rays, bills and lab work for your clinic, private and backed up.</p>
         </div>
       </div>
       <form className="auth-card" onSubmit={submit}>
@@ -87,7 +87,7 @@ export default function Login() {
         <button className="btn btn-primary btn-block btn-lg" disabled={busy || setup === null}>
           <Lock size={16} /> {setup ? 'Create clinic' : 'Sign in'}
         </button>
-        <p className="fine-print">Patient records stay on the clinic's own computer, encrypted. Nobody else can browse them.</p>
+        <p className="fine-print">Patient records are encrypted and private to this clinic.</p>
       </form>
     </div>
   );

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ComponentType } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+  BookOpen,
   Box,
   CalendarDays,
   ClipboardList,
@@ -12,7 +13,6 @@ import {
   Menu,
   Mic,
   Palette,
-  ScanText,
   Search,
   Settings,
   Stethoscope,
@@ -42,7 +42,7 @@ const STAFF_NAV: NavItem[] = [
   { to: '/schedule', label: 'Schedule', icon: CalendarDays },
   { to: '/billing', label: 'Billing', icon: IndianRupee },
   { to: '/lab', label: 'Lab work', icon: FlaskConical },
-  { to: '/import', label: 'Digitise old notes', icon: ScanText },
+  { to: '/import', label: 'Old diaries', icon: BookOpen },
   { to: '/scan', label: '3D scan', icon: Box },
   { to: '/shade', label: 'Shade match', icon: Palette },
   { to: '/settings', label: 'Settings', icon: Settings },

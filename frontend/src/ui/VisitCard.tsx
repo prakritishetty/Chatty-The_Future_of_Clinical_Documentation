@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileText, Languages, Mic, PenLine, Printer, RefreshCw, ScanText, Send, Trash2, Volume2 } from 'lucide-react';
+import { BookOpen, FileText, Languages, Mic, PenLine, Printer, RefreshCw, ScanText, Send, Trash2, Volume2 } from 'lucide-react';
 import { api, errorText } from '../api';
 import type { Patient, Settings, Visit } from '../types';
 import { LANGUAGES, day, firstName, procedureLabel, speak, whatsappLink } from '../lib/format';
@@ -32,7 +32,8 @@ export function VisitCard({
   const [lang, setLang] = useState(langs.includes(patient.language) ? patient.language : langs[0] ?? 'en');
   const [busy, setBusy] = useState(false);
   const summary = visit.summary?.[lang] ?? '';
-  const SourceIcon = visit.source === 'voice' ? Mic : visit.source === 'handwritten' ? ScanText : PenLine;
+  const isDiary = visit.source === 'diary';
+  const SourceIcon = visit.source === 'voice' ? Mic : isDiary ? BookOpen : visit.source === 'handwritten' ? ScanText : PenLine;
 
   const regenerate = async () => {
     setBusy(true);
@@ -75,7 +76,20 @@ export function VisitCard({
           ))}
         </span>
       </div>
-      {visit.note && (
+      {isDiary && visit.note?.diary && (
+        <blockquote className="diary-text">
+          <span className="eyebrow">From the diary, as written</span>
+          <p>{visit.note.diary}</p>
+          {!!(visit.note.charged || visit.note.paid) && (
+            <p className="muted small">
+              {visit.note.charged ? `Charged ₹${visit.note.charged.toLocaleString('en-IN')}` : ''}
+              {visit.note.charged && visit.note.paid ? ' · ' : ''}
+              {visit.note.paid ? `Paid ₹${visit.note.paid.toLocaleString('en-IN')}` : ''}
+            </p>
+          )}
+        </blockquote>
+      )}
+      {visit.note && !isDiary && (
         <dl className="note">
           {SECTIONS.filter(([k]) => visit.note?.[k]).map(([k, label]) => (
             <div key={k}>
@@ -135,15 +149,17 @@ export function VisitCard({
         )}
         {visit.document_id && (
           <a className="btn btn-ghost btn-sm" href={`/api/documents/${visit.document_id}/file`} target="_blank" rel="noreferrer">
-            <FileText size={14} /> Original page
+            <FileText size={14} /> {isDiary ? 'Diary page' : 'Original page'}
           </a>
         )}
         {visit.audio_document_id && <audio className="visit-audio" controls preload="none" src={`/api/documents/${visit.audio_document_id}/file`} />}
         {canEdit && (
           <>
-            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={regenerate} title="Rewrite the patient summary">
-              {busy ? <RefreshCw size={14} className="spin" /> : <Languages size={14} />} Rewrite summary
-            </button>
+            {!isDiary && (
+              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={regenerate} title="Rewrite the patient summary">
+                {busy ? <RefreshCw size={14} className="spin" /> : <Languages size={14} />} Rewrite summary
+              </button>
+            )}
             <button className="icon-btn danger" onClick={remove} title="Delete visit">
               <Trash2 size={15} />
             </button>

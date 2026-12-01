@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { KeyRound, Save, ShieldCheck, UserPlus } from 'lucide-react';
+import { DatabaseBackup, KeyRound, Printer, Save, ShieldCheck, Sparkles, UserPlus } from 'lucide-react';
 import { api, errorText } from '../../api';
 import { useAuth } from '../../auth';
 import { useApi } from '../../hooks';
-import type { Settings } from '../../types';
+import type { DataStatus, RecoveryKit, Settings } from '../../types';
 import { relativeDay } from '../../lib/format';
-import { Field, PageHead } from '../../ui/kit';
+import { Field, Modal, PageHead, Skeleton } from '../../ui/kit';
 import { useToast } from '../../ui/Toast';
 
 interface StaffUser {
@@ -132,7 +132,7 @@ export default function SettingsPage() {
               <UserPlus size={15} /> Add
             </button>
           </div>
-          <p className="muted small">Receptionists can book, bill, upload X-rays and digitise old notes. Only doctors dictate and edit clinical notes.</p>
+          <p className="muted small">Receptionists can book, bill, upload X-rays and file old diary pages. Only doctors dictate and edit clinical notes.</p>
         </section>
       )}
 
@@ -147,20 +147,182 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      {isDoctor ? (
+        <DataPanel />
+      ) : (
+        <section className="card">
+          <h2>
+            <ShieldCheck size={18} /> Privacy
+          </h2>
+          <ul className="plain-list">
+            <li>Files (X-rays, scans, recordings) are encrypted before they are stored. The doctor's settings show where the records and backups are kept.</li>
+            <li>Phones and tablets keep nothing except recordings made with no internet, until they upload. Lose a phone, lose no records.</li>
+            <li>Each person sees only what their role allows; patients see only their own file and only what the doctor shares.</li>
+            <li>AI help: {health.data?.ai === 'nvidia' ? 'on (NVIDIA)' : 'off'}.</li>
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function DataPanel() {
+  const notify = useToast();
+  const status = useApi<DataStatus>('/admin/data');
+  const [busy, setBusy] = useState(false);
+  const [password, setPassword] = useState('');
+  const [kit, setKit] = useState<RecoveryKit | null>(null);
+  const d = status.data;
+
+  const backupNow = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post<{ bytes: number; files_copied: number }>('/admin/backup');
+      notify(`Backed up · ${Math.max(1, Math.round(r.bytes / 1024))} KB · ${r.files_copied} new files copied`, 'success');
+    } catch (e) {
+      notify(errorText(e), 'error');
+    } finally {
+      setBusy(false);
+      status.reload();
+    }
+  };
+  const openKit = async () => {
+    try {
+      setKit(await api.post<RecoveryKit>('/admin/recovery-kit', { password }));
+      setPassword('');
+    } catch (e) {
+      notify(errorText(e), 'error');
+    }
+  };
+
+  if (!d) {
+    return (
+      <section className="card">
+        <Skeleton lines={4} />
+      </section>
+    );
+  }
+  const last = d.backup.last_ok;
+  return (
+    <>
       <section className="card">
         <h2>
           <ShieldCheck size={18} /> Where the data lives
         </h2>
-        <ul className="plain-list">
-          <li>Everything is stored on the clinic's own computer: the database and every file (X-rays, scans, recordings) — files are encrypted with a key only this computer has.</li>
-          <li>Phones and tablets keep nothing except recordings made with no internet, until they upload. Lose a phone, lose no records.</li>
-          <li>Each person sees only what their role allows; patients see only their own file and only what you share.</li>
-          <li>
-            AI help: {health.data?.ai === 'groq' ? 'on' : 'off'}. When on, audio and handwriting are sent for transcription only; when off, the
-            built-in dental rules still structure typed notes.
-          </li>
-        </ul>
+        <dl className="facts">
+          <div>
+            <dt>Records</dt>
+            <dd>The clinic database on {d.database}</dd>
+          </div>
+          <div>
+            <dt>Files</dt>
+            <dd>X-rays, photos, recordings and scans are encrypted with the clinic's key, then kept in {d.storage.where}</dd>
+          </div>
+          <div>
+            <dt>Backups</dt>
+            <dd>
+              {d.backup.places.length ? (
+                `Every ${d.backup.every_hours} hours to ${d.backup.places.join(' and ')}; the last ${d.backup.keep} are kept`
+              ) : (
+                <span className="warn-text">Not set up: today everything depends on this one computer.</span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>Last backup</dt>
+            <dd>
+              {last ? `${relativeDay(last.at)} · ${Math.max(1, Math.round(last.bytes / 1024))} KB` : 'never'}
+              {d.backup.last_error && <span className="warn-text"> · last try failed: {d.backup.last_error.error}</span>}
+            </dd>
+          </div>
+        </dl>
+        {!d.backup.places.length && (
+          <p className="note-box">
+            Set <code>BACKUP_DIR</code> in <code>backend/.env</code> to a Google Drive or OneDrive folder (or a USB drive) and restart: a daily
+            encrypted copy then leaves this computer. To depend on no single computer at all, run the app on a small cloud server with its files in
+            an S3-compatible bucket (README, “Running without one computer”).
+          </p>
+        )}
+        <button className="btn btn-blue" disabled={busy || !d.backup.places.length} onClick={backupNow}>
+          <DatabaseBackup size={16} /> {busy ? 'Backing up…' : 'Back up now'}
+        </button>
+
+        <h3>Recovery kit</h3>
+        <p className="muted small">
+          Backups are locked with the clinic's key, which is the one thing a backup cannot contain. Print this once and keep it somewhere safe:
+          with it and a backup, the clinic can be restored on any computer.
+        </p>
+        <div className="form-grid tight">
+          <input className="input" type="password" placeholder="Your password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <button className="btn btn-ghost" disabled={!password} onClick={openKit}>
+            <KeyRound size={15} /> Show recovery kit
+          </button>
+        </div>
       </section>
-    </div>
+
+      <section className="card">
+        <h2>
+          <Sparkles size={18} /> AI help
+        </h2>
+        {d.ai.provider === 'nvidia' ? (
+          <ul className="plain-list">
+            <li>On, using NVIDIA {d.ai.hosted_by_nvidia ? 'cloud models (build.nvidia.com)' : 'models on your own server'}.</li>
+            <li>
+              Speech: {d.ai.speech_model} · notes and translations: {d.ai.text_model} · diary pages: {d.ai.vision_model}
+            </li>
+            {d.ai.hosted_by_nvidia && (
+              <li className="warn-text">
+                NVIDIA's free tier is a trial service that asks for no personal data. Recordings and photos are sent to NVIDIA, so use demo patients
+                until the clinic moves to a paid or self-hosted NVIDIA setup.
+              </li>
+            )}
+            <li>Everything the AI suggests is checked by the built-in dental rules and waits for your approval.</li>
+          </ul>
+        ) : (
+          <p className="muted">
+            Off. Paste a free key from build.nvidia.com into <code>NVIDIA_API_KEY</code> in <code>backend/.env</code> and restart to turn on
+            speech-to-text, diary reading and translated summaries. Typed notes work without it.
+          </p>
+        )}
+      </section>
+
+      <Modal
+        open={!!kit}
+        onClose={() => setKit(null)}
+        title="Recovery kit"
+        footer={
+          <button className="btn btn-primary" onClick={() => window.print()}>
+            <Printer size={16} /> Print
+          </button>
+        }
+      >
+        {kit && (
+          <div className="print-area kit">
+            <h2>{kit.clinic} · recovery kit</h2>
+            <p>
+              Printed {new Date().toLocaleDateString('en-IN')}. Keep it locked away: anyone holding this sheet and your backups can read the records.
+            </p>
+            <div className="kit-key">
+              <div className="kit-qr" dangerouslySetInnerHTML={{ __html: kit.qr_svg }} />
+              <code>
+                {kit.env_name}={kit.key}
+              </code>
+            </div>
+            <h4>To bring the clinic back on another computer</h4>
+            <ol>
+              <li>Install Chatty on the new computer or server (README, “Running it”).</li>
+              <li>
+                Put the line above into <code>backend/.env</code>, and set <code>BACKUP_DIR</code> to the backup folder (now:{' '}
+                {kit.backup_places.join(', ') || 'not set'}).
+              </li>
+              <li>
+                Run <code>python backup.py restore latest</code> in the backend folder.
+              </li>
+              <li>Start the app and sign in as before.</li>
+            </ol>
+          </div>
+        )}
+      </Modal>
+    </>
   );
 }

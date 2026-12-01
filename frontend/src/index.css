@@ -2451,6 +2451,129 @@ audio.full {
 .entry-top .input[type='date'] {
   max-width: 170px;
 }
+.diary-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+  border: 1px solid transparent;
+}
+.diary-row[data-skip='true'] {
+  opacity: 0.55;
+}
+.diary-row-top,
+.diary-row-foot,
+.diary-new {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.diary-row-top .input[type='date'] {
+  max-width: 170px;
+}
+.diary-row-foot .chips {
+  flex: 1;
+}
+.money {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--ink-500);
+  white-space: nowrap;
+}
+.money .input.amount {
+  width: 104px;
+}
+.diary-no {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--surface);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.diary-new .input {
+  flex: 1;
+  min-width: 140px;
+}
+.diary-new .input.phone {
+  max-width: 170px;
+}
+.chip-ok {
+  background: var(--green-tint);
+  color: var(--green);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.chip-x {
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  padding: 0 0 0 2px;
+}
+.stack.tight {
+  gap: 6px;
+}
+.diary-text {
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--gold);
+  background: var(--sunken);
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+}
+.diary-text p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+
+/* ---------- Data, backups and recovery kit ---------- */
+.facts {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+.facts > div {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 12px;
+}
+.facts dt {
+  font-weight: 600;
+}
+.facts dd {
+  margin: 0;
+}
+.warn-text {
+  color: var(--amber);
+}
+.kit-key {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.kit-qr svg {
+  width: 150px;
+  height: 150px;
+}
+.kit-key code {
+  word-break: break-all;
+  font-size: 0.92rem;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--sunken);
+}
 
 /* ---------- Shade ---------- */
 .shade-marker {
@@ -2789,5 +2912,18 @@ audio.full {
   .main {
     margin: 0;
     padding: 0;
+  }
+  body:has(.print-area) * {
+    visibility: hidden;
+  }
+  body:has(.print-area) .print-area,
+  body:has(.print-area) .print-area * {
+    visibility: visible;
+  }
+  body:has(.print-area) .print-area {
+    position: fixed;
+    inset: 0;
+    padding: 24px;
+    background: #fff;
   }
 }

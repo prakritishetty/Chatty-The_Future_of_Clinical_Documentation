@@ -144,7 +144,7 @@ export default function Today() {
             </div>
           ) : (
             <Empty icon={<Clock size={22} />} title="No appointments today">
-              A quiet day is a good day to <Link to="/import">digitise old case sheets</Link>.
+              A quiet day is a good day to <Link to="/import">file a few old diary pages</Link>.
             </Empty>
           )}
         </section>
