@@ -13,7 +13,9 @@ ADMIN = "postgresql://postgres@127.0.0.1:54329"
 os.environ.update({
     "DATABASE_URL": f"{ADMIN}/{TEST_DB}",
     "AI_PROVIDER": "rules",
-    "GROQ_API_KEY": "",
+    "NVIDIA_API_KEY": "",
+    "STORAGE_BACKEND": "local",
+    "BACKUP_DIR": "",
     "EMBEDDINGS": "hash",
     "RUN_WORKERS": "0",
     "DB_NULLPOOL": "1",

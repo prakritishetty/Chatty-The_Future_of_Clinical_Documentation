@@ -1,4 +1,4 @@
-"""Background work: reading handwritten pages and building 3D scans, off the request path."""
+"""Background work: reading old diary pages and building 3D scans, off the request path."""
 import asyncio
 import os
 import tempfile
@@ -9,9 +9,8 @@ from sqlalchemy import select, update
 
 import ai_adapter
 import storage
-from common import patient_refs, store_document
+from common import store_document
 from database import SessionLocal
-from matching import confident_pick, find_candidates
 from models import Document, ImportJob, ScanJob
 from scan3d import BoardSpec, reconstruct_video
 from scan3d import benchmark as scan_benchmark
@@ -43,26 +42,24 @@ async def process_import(job_id: uuid.UUID) -> None:
         doc = await db.get(Document, job.document_id)
         job.status = "processing"
         await db.commit()
+        place = {k: (job.result or {}).get(k) for k in ("batch", "page_no")}
+        manual = {**place, "page_date_written": "", "entries": [], "other_notes": [], "manual": True}
         try:
-            result = await ai_adapter.read_handwritten(storage.get(doc.blob_key))
-            name = result["patient"]["name"]
-            refs = await patient_refs(db)
-            phone = result["patient"].get("phone") or ""
-            candidates = find_candidates(name or None, f"{name} {phone}", refs)
-            job.result = result
-            job.candidates = candidates
-            picked = confident_pick(candidates)
-            job.patient_id = uuid.UUID(picked) if picked else doc.patient_id
-            job.status = "review"
+            page = await ai_adapter.read_diary_page(storage.get(doc.blob_key))
+            job.result = {**place, **page}
             job.error = None
         except ai_adapter.AIUnavailable as exc:
-            job.result = {"patient": {}, "entries": [], "raw_text": "", "manual": True}
-            job.patient_id = doc.patient_id
-            job.status = "review"
+            job.result = manual
             job.error = str(exc)
+        except ai_adapter.AIError as exc:
+            job.result = manual
+            job.error = f"Automatic reading failed ({exc}). Type the entries, or try reading it again."
         except Exception as exc:
             job.status = "failed"
             job.error = str(exc)[:500]
+            await db.commit()
+            return
+        job.status = "review"
         await db.commit()
 
 

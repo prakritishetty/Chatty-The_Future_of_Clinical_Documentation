@@ -12,7 +12,7 @@ import storage
 from matching import PatientRef
 from models import Bill, Document, LabCase, Patient, Payment, Setting, Task, User, Visit
 
-DOCUMENT_KINDS = {"radiograph", "report", "photo", "handwritten", "prescription", "audio", "scan_video", "scan_model", "other"}
+DOCUMENT_KINDS = {"radiograph", "report", "photo", "handwritten", "diary", "prescription", "audio", "scan_video", "scan_model", "other"}
 RADIOGRAPH_TYPES = ["IOPA", "Bitewing", "OPG", "Lateral Ceph", "CBCT", "Occlusal", "Other"]
 SETTINGS_DEFAULTS = {
     "clinic_name": "Dr. Sandhya's Total Dental Care",
@@ -153,9 +153,9 @@ def ser_patient(p: Patient, extra: dict | None = None) -> dict:
 
 def visit_text(v: Visit) -> str:
     note = v.note or {}
-    parts = [note.get(k, "") for k in ("chief_complaint", "findings", "diagnosis", "treatment_done", "plan")]
+    parts = [note.get(k, "") for k in ("diary", "chief_complaint", "findings", "diagnosis", "treatment_done", "plan")]
     labels = [dental.PROCEDURE_LABELS.get(c, c) for c in v.procedures or []]
-    text = " ".join(p for p in parts if p)
+    text = " ".join(p for p in parts if isinstance(p, str) and p)
     if labels:
         text += " Procedures: " + ", ".join(labels) + "."
     if v.teeth:

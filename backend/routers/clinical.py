@@ -380,6 +380,8 @@ async def edit_visit(visit_id: str, body: VisitPatch, user: User = Depends(requi
 @router.post("/visits/{visit_id}/summary")
 async def regenerate_summary(visit_id: str, user: User = Depends(require_doctor), db: AsyncSession = Depends(get_db)):
     v = await get_or_404(db, Visit, visit_id, "visit")
+    if v.source == "diary":
+        raise HTTPException(400, "Old diary entries keep their original wording")
     patient = await db.get(Patient, v.patient_id)
     appt = await db.scalar(
         select(Appointment).where(Appointment.patient_id == v.patient_id, Appointment.starts_at >= datetime.now(config.CLINIC_TZ))

@@ -20,7 +20,7 @@ PROCEDURES: list[tuple[str, str, str]] = [
     ("pulpectomy", "Pulpectomy", r"\bpulp(ectomy|otomy)\b"),
     ("crown", "Crown", r"\b(crowns?|cap|pfm|zirconia)\b"),
     ("bridge", "Bridge", r"\bbridge\b"),
-    ("extraction", "Extraction", r"\b(extract(ion|ed)?|xla|removed the tooth|pulled out)\b"),
+    ("extraction", "Extraction", r"\b(extract(ion|ed)?|ext|xla|removed the tooth|pulled out)\b"),
     ("implant", "Implant", r"\bimplants?\b"),
     ("braces", "Braces", r"\b(braces|orthodontic|brackets?)\b"),
     ("aligners", "Clear Aligners", r"\baligners?\b"),

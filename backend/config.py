@@ -32,19 +32,37 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "40"))
 MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_MB", "400"))
 FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
 
-GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3")
-GROQ_TEXT_MODEL = os.getenv("GROQ_TEXT_MODEL", "llama-3.3-70b-versatile")
-GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+# NVIDIA NIM. The same settings work for NVIDIA's hosted API and for self-hosted NIM containers.
+NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").rstrip("/")
+NVIDIA_TEXT_MODEL = os.getenv("NVIDIA_TEXT_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+NVIDIA_SPEECH_MODEL = os.getenv("NVIDIA_SPEECH_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
+NVIDIA_ASR_SERVER = os.getenv("NVIDIA_ASR_SERVER", "grpc.nvcf.nvidia.com:443")
+NVIDIA_ASR_FUNCTION = os.getenv("NVIDIA_ASR_FUNCTION", "whisper-large-v3")
+NVIDIA_ASR_FUNCTION_ID = os.getenv("NVIDIA_ASR_FUNCTION_ID", "")
+NVIDIA_FUNCTIONS_URL = os.getenv("NVIDIA_FUNCTIONS_URL", "https://api.nvcf.nvidia.com/v2/nvcf/functions")
+
+# Where encrypted files live: "local" (STORAGE_DIR) or "s3" (any S3-compatible bucket: AWS, Cloudflare R2, Backblaze B2, MinIO).
+STORAGE_BACKEND = os.getenv("STORAGE_BACKEND", "local").strip().lower()
+S3_BUCKET = os.getenv("S3_BUCKET", "")
+S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL", "") or None
+S3_REGION = os.getenv("S3_REGION", "") or None
+S3_PREFIX = os.getenv("S3_PREFIX", "chatty/")
+
+# Encrypted backups of the database (and, for local storage, of the files) go to a second place.
+BACKUP_DIR = os.getenv("BACKUP_DIR", "")
+BACKUP_KEEP = int(os.getenv("BACKUP_KEEP", "30"))
+BACKUP_EVERY_HOURS = float(os.getenv("BACKUP_EVERY_HOURS", "24"))
 
 CLINIC_TZ = ZoneInfo(os.getenv("CLINIC_TIMEZONE", "Asia/Kolkata"))
 
 
 def ai_provider() -> str:
-    """'groq' when a key is configured (or forced), otherwise the offline rules engine."""
+    """'nvidia' when a key is configured (or forced), otherwise the offline rules engine."""
     forced = os.getenv("AI_PROVIDER", "auto").lower()
-    if forced in ("groq", "rules"):
+    if forced in ("nvidia", "rules"):
         return forced
-    return "groq" if os.getenv("GROQ_API_KEY") else "rules"
+    return "nvidia" if os.getenv("NVIDIA_API_KEY") else "rules"
 
 
 def clinic_now() -> datetime:

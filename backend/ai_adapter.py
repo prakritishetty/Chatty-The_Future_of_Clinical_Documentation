@@ -1,14 +1,21 @@
-"""AI calls (Groq) with a deterministic fallback, so every feature still works without a key."""
+"""AI calls to NVIDIA NIM, always checked against the deterministic dental rules, so every feature still works without a key.
+
+The same code talks to NVIDIA's hosted API or to self-hosted NIM containers; only the URLs in config change.
+"""
+import asyncio
 import base64
 import json
+import os
 import re
+import time
 from datetime import date
 
-import dateparser
-from groq import AsyncGroq
+import httpx
 
+import audio_tools
 import config
 import dental
+import diary
 import storage
 from specialty import clinician, domain_terms
 
@@ -24,28 +31,126 @@ LANGUAGES = {
     "gu": "Gujarati",
 }
 
-WHISPER_PROMPT = (
-    "Dental clinic dictation from India. FDI tooth numbers like 11, 36, 46. Terms: RCT, IOPA, OPG, scaling, caries, "
-    "pulpitis, periapical, extraction, crown, zirconia, PFM, composite, GIC, amoxicillin, metrogyl, zerodol, chlorhexidine."
+VOCABULARY = (
+    "FDI tooth numbers like 11, 36, 46; RCT, IOPA, OPG, scaling, caries, pulpitis, periapical, extraction, crown, "
+    "zirconia, PFM, composite, GIC, amoxicillin, metrogyl, zerodol, chlorhexidine"
 )
+
+POLL_SECONDS = 1.5
+RETRY_SECONDS = 2.0
+MAX_WAIT_SECONDS = 240.0
 
 
 class AIUnavailable(Exception):
-    pass
+    """No key configured: callers fall back to the rules or to typing."""
 
 
-_client: AsyncGroq | None = None
+class AIError(Exception):
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def enabled() -> bool:
-    return config.ai_provider() == "groq"
+    return config.ai_provider() == "nvidia"
 
 
-def _groq() -> AsyncGroq:
-    global _client
-    if _client is None:
-        _client = AsyncGroq()
-    return _client
+def _api_key() -> str:
+    key = os.getenv("NVIDIA_API_KEY", "").strip()
+    if not key:
+        raise AIUnavailable("AI needs NVIDIA_API_KEY in backend/.env")
+    return key
+
+
+_http: httpx.AsyncClient | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0))
+    return _http
+
+
+def _error_text(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        return resp.text[:200]
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            return str(err.get("message", ""))[:200]
+        return str(body.get("detail") or body.get("message") or body.get("title") or body)[:200]
+    return str(body)[:200]
+
+
+async def _invoke(payload: dict) -> dict:
+    """POST to chat/completions. NVIDIA answers 202 while a request is queued; we poll the status URL until it is done."""
+    headers = {"Authorization": f"Bearer {_api_key()}", "Accept": "application/json"}
+    client = _client()
+    for attempt in range(4):
+        try:
+            resp = await client.post(f"{config.NVIDIA_BASE_URL}/chat/completions", json=payload, headers=headers)
+            waited = 0.0
+            while resp.status_code == 202:
+                request_id = resp.headers.get("NVCF-REQID")
+                if not request_id or waited >= MAX_WAIT_SECONDS:
+                    raise AIError("NVIDIA is still working on this; try again in a minute", 202)
+                await asyncio.sleep(POLL_SECONDS)
+                waited += POLL_SECONDS
+                resp = await client.get(f"{config.NVIDIA_BASE_URL}/status/{request_id}", headers=headers)
+        except httpx.TransportError as exc:
+            if attempt < 2:
+                await asyncio.sleep(RETRY_SECONDS)
+                continue
+            raise AIError(f"Could not reach NVIDIA ({exc.__class__.__name__})")
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+            retry_after = resp.headers.get("Retry-After", "")
+            delay = float(retry_after) if retry_after.isdigit() else RETRY_SECONDS * 2**attempt
+            await asyncio.sleep(min(delay, 30.0))
+            continue
+        if resp.status_code in (401, 403):
+            raise AIError("NVIDIA rejected the API key; check NVIDIA_API_KEY in backend/.env", resp.status_code)
+        if resp.status_code >= 400:
+            raise AIError(f"NVIDIA API error {resp.status_code}: {_error_text(resp)}", resp.status_code)
+        return resp.json()
+    raise AIError("NVIDIA is busy right now; try again shortly", 429)
+
+
+def _message_text(data: dict) -> str:
+    try:
+        content = data["choices"][0]["message"].get("content") or ""
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise AIError("NVIDIA returned an unexpected response")
+    if isinstance(content, list):
+        content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    if "</think>" in content:
+        content = content.rsplit("</think>", 1)[1]
+    return content.strip()
+
+
+async def _chat(messages: list[dict], *, model: str | None = None, temperature: float = 0.2,
+                max_tokens: int = 2048, json_mode: bool = False) -> str:
+    payload = {
+        "model": model or config.NVIDIA_TEXT_MODEL,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+        # Reasoning traces are slow and can leak into the answer; these tasks do not need them.
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        data = await _invoke(payload)
+    except AIError as exc:
+        if not json_mode or exc.status not in (400, 422):
+            raise
+        payload.pop("response_format")
+        data = await _invoke(payload)
+    return _message_text(data)
 
 
 def _parse_json(text: str) -> dict:
@@ -53,34 +158,115 @@ def _parse_json(text: str) -> dict:
     if text.startswith("```"):
         text = text.split("\n", 1)[1].rsplit("```", 1)[0]
     match = re.search(r"\{.*\}", text, re.S)
-    return json.loads(match.group(0) if match else text)
+    try:
+        value = json.loads(match.group(0) if match else text)
+    except json.JSONDecodeError:
+        raise AIError("The AI answer was not valid JSON")
+    if not isinstance(value, dict):
+        raise AIError("The AI answer was not a JSON object")
+    return value
 
 
-async def _chat_json(system: str, user: str, temperature: float = 0.0) -> dict:
-    resp = await _groq().chat.completions.create(
-        model=config.GROQ_TEXT_MODEL,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        temperature=temperature,
-        response_format={"type": "json_object"},
-    )
-    return _parse_json(resp.choices[0].message.content)
+async def _chat_json(system: str, user: str, *, model: str | None = None, temperature: float = 0.0,
+                     max_tokens: int = 2048) -> dict:
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return _parse_json(await _chat(messages, model=model, temperature=temperature, max_tokens=max_tokens, json_mode=True))
+
+
+# ---------- Speech to text ----------
+
+_RIVA_LANGUAGE = {"en": "en-US", "hi": "hi-IN", "kn": "kn-IN", "ta": "ta-IN", "te": "te-IN", "mr": "mr-IN",
+                  "ml": "ml-IN", "bn": "bn-IN", "gu": "gu-IN"}
+_function_ids: dict[str, tuple[float, str]] = {}
+
+
+def _norm_function(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower().removeprefix("ai-")).strip("-")
+
+
+def _asr_function_id() -> str:
+    """NVIDIA rotates function ids between releases, so look the current one up by name (cached for an hour)."""
+    if config.NVIDIA_ASR_FUNCTION_ID:
+        return config.NVIDIA_ASR_FUNCTION_ID
+    wanted = _norm_function(config.NVIDIA_ASR_FUNCTION)
+    cached = _function_ids.get(wanted)
+    if cached and time.time() - cached[0] < 3600:
+        return cached[1]
+    resp = httpx.get(config.NVIDIA_FUNCTIONS_URL, params={"visibility": "public,authorized"},
+                     headers={"Authorization": f"Bearer {_api_key()}"}, timeout=30)
+    if resp.status_code >= 400:
+        raise AIError(f"Could not list NVIDIA speech functions ({resp.status_code})", resp.status_code)
+    for fn in resp.json().get("functions", []):
+        if fn.get("status") == "ACTIVE" and _norm_function(fn.get("name", "")) == wanted:
+            _function_ids[wanted] = (time.time(), fn["id"])
+            return fn["id"]
+    raise AIError(f"NVIDIA has no active speech function called {config.NVIDIA_ASR_FUNCTION}")
+
+
+def _riva_transcribe(wavs: list[bytes], language: str | None) -> list[str]:
+    import grpc
+    import riva.client
+
+    server = config.NVIDIA_ASR_SERVER
+    cloud = "nvcf.nvidia.com" in server
+    metadata = [["function-id", _asr_function_id()], ["authorization", f"Bearer {_api_key()}"]] if cloud else None
+    asr = riva.client.ASRService(riva.client.Auth(uri=server, use_ssl=cloud or server.endswith(":443"), metadata_args=metadata))
+    codes = [_RIVA_LANGUAGE.get(language or "", "multi")]
+    if codes[0] != "multi":
+        codes.append("multi")
+    texts = []
+    for wav in wavs:
+        for i, code in enumerate(codes):
+            config_ = riva.client.RecognitionConfig(language_code=code, max_alternatives=1,
+                                                    enable_automatic_punctuation=True, audio_channel_count=1)
+            try:
+                response = asr.offline_recognize(wav, config_)
+                break
+            except grpc.RpcError as exc:
+                if exc.code() == grpc.StatusCode.INVALID_ARGUMENT and i + 1 < len(codes):
+                    continue
+                raise AIError(f"{exc.code().name}: {exc.details()}") from None
+        texts.append(" ".join(r.alternatives[0].transcript for r in response.results if r.alternatives))
+    return texts
+
+
+async def _omni_transcribe(wav: bytes) -> str:
+    content = [
+        {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode(), "format": "wav"}},
+        {"type": "text", "text": (
+            "Transcribe this dental clinic dictation verbatim, with punctuation. Vocabulary hints: "
+            f"{VOCABULARY}. Use these spellings only when the speech supports them. Return only the transcript."
+        )},
+    ]
+    return await _chat([{"role": "user", "content": content}], model=config.NVIDIA_SPEECH_MODEL, temperature=0.2)
 
 
 async def transcribe(audio: bytes, filename: str, mime: str, language: str | None = None) -> str:
+    """Whisper large-v3 on NVIDIA (any Indian language); English falls back to Nemotron Omni if Whisper is unreachable."""
     if not enabled():
-        raise AIUnavailable("Speech-to-text needs GROQ_API_KEY in backend/.env. You can type the note instead.")
-    kwargs = {
-        "file": (filename, audio, mime),
-        "model": config.GROQ_WHISPER_MODEL,
-        "response_format": "json",
-        "temperature": 0.0,
-        "prompt": WHISPER_PROMPT,
-    }
-    if language and language != "auto":
-        kwargs["language"] = language
-    result = await _groq().audio.transcriptions.create(**kwargs)
-    return result.text.strip()
+        raise AIUnavailable("Speech-to-text needs NVIDIA_API_KEY in backend/.env. You can type the note instead.")
+    try:
+        samples = await asyncio.to_thread(audio_tools.to_pcm16k, audio)
+    except Exception as exc:
+        raise AIError(f"Could not read the recording ({exc})")
+    chunks = [c for c in audio_tools.split(samples) if not audio_tools.is_silent(c)]
+    if not chunks:
+        raise AIError("No speech was heard in the recording")
+    wavs = [audio_tools.wav_bytes(c) for c in chunks]
+    try:
+        parts = await asyncio.to_thread(_riva_transcribe, wavs, language)
+    except Exception as exc:
+        if language not in (None, "", "auto", "en"):
+            raise AIError(f"Speech-to-text failed: {exc}")
+        print(f"Whisper on NVIDIA failed ({exc}); trying {config.NVIDIA_SPEECH_MODEL}")
+        parts = [await _omni_transcribe(w) for w in wavs]
+    text = " ".join(p.strip() for p in parts if p and p.strip())
+    if not text:
+        raise AIError("No words were recognised; try again closer to the microphone")
+    return text
 
+
+# ---------- Structuring dictation ----------
 
 _ANALYZE_SYSTEM = """You turn a {clinician}'s spoken dictation into a structured record for an Indian clinic.
 Today is {today}. Use only what was said. Never invent findings, teeth, drugs, dates or amounts.
@@ -245,73 +431,48 @@ async def patient_summary(
     return out
 
 
-_HANDWRITING_PROMPT = """This is a photo of a handwritten dental case sheet from an Indian clinic. Transcribe it faithfully.
-Return JSON only:
-{"patient": {"name": "", "age": int or null, "sex": "", "phone": "", "file_no": ""},
- "entries": [{"date": "as written", "text": "exact transcription of this dated entry", "teeth": [int], "amount": int or null}],
- "raw_text": "the full page, line by line",
+# ---------- Old diary pages ----------
+
+DIARY_PROMPT = """This is a photo of one page of an Indian dentist's daily diary. A page lists many patients one after
+another, usually under a date written at the top or at the start of each day. Transcribe it faithfully, one entry per
+patient, in the order written. Return JSON only:
+{"page_date": "the date at the top of the page exactly as written, or empty",
+ "entries": [{"date": "a date written on this entry exactly as written, or empty when it falls under the date above",
+              "name": "patient name as written",
+              "phone": "phone number if written, else empty",
+              "text": "everything written for this patient: complaint, treatment, teeth, medicines, notes",
+              "teeth": [FDI tooth numbers mentioned],
+              "charged": rupees charged or quoted as an integer, or null,
+              "paid": rupees paid as an integer, or null}],
+ "other_notes": ["lines that are not about a patient, such as lab payments, reminders or expenses"],
  "legibility": "good" | "fair" | "poor"}
-Dental shorthand you will see: c/o, o/e, RCT, XLA, IOPA, OPG, Rx, BD, TDS, # for tooth. Teeth may be written in Palmer
-notation (a cross with numbers 1-8 in a quadrant); convert them to FDI numbers. Dates are usually DD/MM/YY.
-If a word is unreadable write [?]. Never guess names, drugs or amounts."""
+Shorthand you will see: c/o, o/e, RCT, XLA or Ext, Sc (scaling), IOPA, OPG, Rx, BD, TDS, # for tooth, "1500/-",
+"pd 500" (paid), "bal 1000" (balance). Teeth may be written in Palmer notation (a quadrant cross with 1-8); convert
+them to FDI numbers. Dates are written day first (DD/MM/YY or DD/MM). Write [?] for anything you cannot read.
+Never guess names, numbers or amounts."""
 
 
-def _norm_entry_date(raw: str) -> str:
-    if not raw:
-        return ""
-    parsed = dateparser.parse(raw, settings={"DATE_ORDER": "DMY", "PREFER_DAY_OF_MONTH": "first"})
-    return parsed.date().isoformat() if parsed else ""
+def _page_jpeg(image: bytes) -> bytes:
+    jpeg = storage.downscale_jpeg(image, max_px=2048, quality=85)
+    if len(jpeg) > 1_500_000:
+        jpeg = storage.downscale_jpeg(image, max_px=1600, quality=75)
+    return jpeg
 
 
-async def read_handwritten(image: bytes) -> dict:
+async def read_diary_page(image: bytes) -> dict:
     if not enabled():
-        raise AIUnavailable("Reading handwriting needs GROQ_API_KEY. The page is saved; type it in on the review screen.")
-    jpeg = storage.downscale_jpeg(image, max_px=1800)
+        raise AIUnavailable("Reading handwriting needs NVIDIA_API_KEY. The page is saved: type its entries on the review screen.")
+    jpeg = await asyncio.to_thread(_page_jpeg, image)
     content = [
-        {"type": "text", "text": _HANDWRITING_PROMPT},
-        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+        {"type": "text", "text": DIARY_PROMPT},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode(), "detail": "high"}},
     ]
-    try:
-        resp = await _groq().chat.completions.create(
-            model=config.GROQ_VISION_MODEL,
-            messages=[{"role": "user", "content": content}],
-            temperature=0.0,
-            response_format={"type": "json_object"},
-        )
-    except Exception:
-        resp = await _groq().chat.completions.create(
-            model=config.GROQ_VISION_MODEL, messages=[{"role": "user", "content": content}], temperature=0.0
-        )
-    raw = _parse_json(resp.choices[0].message.content)
-    patient = raw.get("patient") if isinstance(raw.get("patient"), dict) else {}
-    entries = []
-    for e in raw.get("entries") or []:
-        if not isinstance(e, dict) or not _str(e.get("text")):
-            continue
-        text = _str(e.get("text"))
-        amount = e.get("amount")
-        entries.append({
-            "date": _norm_entry_date(_str(e.get("date"))),
-            "date_written": _str(e.get("date")),
-            "text": text,
-            "teeth": _teeth(list(e.get("teeth") or []) + dental.extract_teeth(text)),
-            "procedures": dental.structure_note(text)[1],
-            "amount": int(amount) if isinstance(amount, (int, float)) and amount > 0 else None,
-        })
-    age = patient.get("age")
-    return {
-        "patient": {
-            "name": _str(patient.get("name")),
-            "age": age if isinstance(age, int) and 0 < age < 120 else None,
-            "sex": _str(patient.get("sex")),
-            "phone": _str(patient.get("phone")),
-            "file_no": _str(patient.get("file_no")),
-        },
-        "entries": entries,
-        "raw_text": _str(raw.get("raw_text")),
-        "legibility": raw.get("legibility") if raw.get("legibility") in ("good", "fair", "poor") else "fair",
-    }
+    text = await _chat([{"role": "user", "content": content}], model=config.NVIDIA_VISION_MODEL,
+                       temperature=0.1, max_tokens=8192, json_mode=True)
+    return diary.clean_page(_parse_json(text))
 
+
+# ---------- Questions about the notes ----------
 
 async def answer_question(question: str, notes: list[dict]) -> str:
     if not notes:
@@ -326,12 +487,8 @@ async def answer_question(question: str, notes: list[dict]) -> str:
         "say so plainly.\n\nNotes:\n" + context
     )
     try:
-        resp = await _groq().chat.completions.create(
-            model=config.GROQ_TEXT_MODEL,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": question}],
-            temperature=0.1,
-        )
-        return resp.choices[0].message.content.strip()
+        return await _chat([{"role": "system", "content": system}, {"role": "user", "content": question}],
+                           temperature=0.1, max_tokens=400)
     except Exception as exc:
         print(f"Answering failed: {exc}")
         top = notes[0]

@@ -143,28 +143,65 @@ async def test_repeated_wrong_passwords_lock_the_account(make_client):
     assert (await client.post("/api/auth/login", json={"username": "nobody-here", "password": "wrong"})).status_code == 429
 
 
-async def test_handwritten_pages_go_to_manual_review_without_ai(doctor):
-    r = await doctor.post("/api/imports", files=[("files", ("page1.jpg", png(), "image/png")), ("files", ("page2.png", png(), "image/png"))])
+async def test_diary_pages_file_many_patients_and_carry_dates(doctor, make_client, monkeypatch):
+    batch = uuid.uuid4().hex
+    files = [("files", ("p1.jpg", png(), "image/png")), ("files", ("p2.png", png((90, 90, 90)), "image/png"))]
+    r = await doctor.post("/api/imports", data={"batch": batch, "offset": "0"}, files=files)
     assert r.status_code == 200, r.text
-    created = r.json()
-    for job in created:
-        await jobs.process_import(uuid.UUID(job["id"]))
-    listing = (await doctor.get("/api/imports?status=review")).json()["items"]
-    ours = [j for j in listing if j["id"] in {c["id"] for c in created}]
-    assert len(ours) == 2 and all(j["result"].get("manual") for j in ours)
-    body = {
-        "new_patient": {"name": "Lakshmi Narayan", "phone": "9900112233", "age": 61},
-        "entries": [
-            {"date": "2024-03-12", "text": "c/o sensitivity. Scaling done. Collected 800."},
-            {"date": "2024-09-02", "text": "Extraction of 48 done under LA. Amoxicillin 500 mg tds for 3 days.", "amount": 1500},
-        ],
-    }
-    r = await doctor.post(f"/api/imports/{ours[0]['id']}/approve", json=body)
+    pages = r.json()["pages"]
+    assert [p["page_no"] for p in pages] == [0, 1]
+    await jobs.process_import(uuid.UUID(pages[0]["id"]))
+    first = (await doctor.get(f"/api/imports/{pages[0]['id']}")).json()
+    assert first["status"] == "review" and first["manual"] and first["document"]["patient_id"] is None
+
+    geetha = (await doctor.post("/api/patients", json={"name": "Geetha Rao", "phone": "9811122233"})).json()
+    body = {"entries": [
+        {"date": "2019-03-12", "text": "Sc done. Allergic to penicillin.", "patient_id": geetha["id"], "paid": 800},
+        {"date": "2019-03-12", "text": "RCT 36 1st sitting, 4500/- pd 1500", "new_patient_name": "Manjunath",
+         "new_patient_phone": "9876501234", "charged": 4500, "paid": 1500},
+        {"date": "2019-03-14", "text": "36 RCT completed", "new_patient_name": "Manjunath", "new_patient_phone": "98765 01234"},
+    ]}
+    r = await doctor.post(f"/api/imports/{pages[0]['id']}/file", json=body)
     assert r.status_code == 200, r.text
-    visits = r.json()["visits"]
-    assert [v["source"] for v in visits] == ["handwritten", "handwritten"]
-    assert visits[1]["teeth"] == [48] and "extraction" in visits[1]["procedures"]
-    assert (await doctor.post(f"/api/imports/{ours[0]['id']}/approve", json=body)).status_code == 409
+    out = r.json()
+    assert out["filed"] == 3 and out["new_patients"] == 1
+    assert {v["source"] for v in out["visits"]} == {"diary"}
+    assert (await doctor.post(f"/api/imports/{pages[0]['id']}/file", json=body)).status_code == 409
+
+    manju_id = out["visits"][1]["patient_id"]
+    assert out["visits"][2]["patient_id"] == manju_id
+    manju = (await doctor.get(f"/api/patients/{manju_id}")).json()
+    assert manju["balance"] == 0, "old diary amounts must never become dues"
+    visits = (await doctor.get(f"/api/patients/{manju_id}/visits")).json()
+    assert {v["visit_date"] for v in visits} == {"2019-03-12", "2019-03-14"}
+    assert all(36 in v["teeth"] and "rct" in v["procedures"] for v in visits)
+    assert any(v["note"]["charged"] == 4500 and v["note"]["paid"] == 1500 for v in visits)
+    assert any(a["label"] == "Allergic to penicillin" for a in (await doctor.get(f"/api/patients/{geetha['id']}")).json()["alerts"])
+
+    async def fake_read(_image):
+        return {"page_date_written": "", "legibility": "good", "other_notes": ["Lab paid 2000"], "entries": [
+            {"date_written": "", "name": "Manjunath", "phone": "", "text": "36 crown cementation", "teeth": [36],
+             "procedures": ["crown"], "charged": None, "paid": 3000},
+            {"date_written": "16/3", "name": "Someone New", "phone": "", "text": "Ext 48", "teeth": [48],
+             "procedures": ["extraction"], "charged": None, "paid": None},
+        ]}
+
+    monkeypatch.setattr(jobs.ai_adapter, "read_diary_page", fake_read)
+    await jobs.process_import(uuid.UUID(pages[1]["id"]))
+    second = (await doctor.get(f"/api/imports/{pages[1]['id']}")).json()
+    first_entry, second_entry = second["result"]["entries"]
+    assert (first_entry["date"], first_entry["date_source"]) == ("2019-03-14", "previous page")
+    assert (second_entry["date"], second_entry["date_source"]) == ("2019-03-16", "written")
+    assert first_entry["patient_id"] == manju_id and not second_entry["patient_id"]
+
+    invite = (await doctor.post(f"/api/patients/{manju_id}/invite", json={})).json()
+    patient_app = await make_client()
+    r = await patient_app.post("/api/auth/activate", json={"username": invite["username"], "code": invite["code"], "password": "manju-123"})
+    assert r.status_code == 200, r.text
+    portal_visits = (await patient_app.get("/api/portal/visits")).json()
+    assert len(portal_visits) == 2 and "note" not in portal_visits[0]
+    assert portal_visits[0]["summary"]["en"].startswith("From the clinic's records")
+    assert (await patient_app.get(f"/api/documents/{first['document']['id']}/file")).status_code == 404
 
 
 async def test_shade_calibration_and_match(doctor):

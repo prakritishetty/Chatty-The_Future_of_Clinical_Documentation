@@ -6,9 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 import ai_adapter
+import backup
 import config
 import jobs
-from routers import auth, clinical, desk, documents, imports, patients, portal, scans
+from routers import auth, clinical, desk, documents, imports, patients, portal, scans, system
 
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -18,7 +19,11 @@ async def lifespan(app: FastAPI):
     workers = []
     if config.RUN_WORKERS:
         await jobs.recover()
-        workers = [asyncio.create_task(jobs.import_worker()), asyncio.create_task(jobs.scan_worker())]
+        workers = [
+            asyncio.create_task(jobs.import_worker()),
+            asyncio.create_task(jobs.scan_worker()),
+            asyncio.create_task(backup.scheduler()),
+        ]
     yield
     for task in workers:
         task.cancel()
@@ -48,7 +53,7 @@ async def guard(request: Request, call_next):
     return response
 
 
-for module in (auth, patients, clinical, documents, desk, imports, scans, portal):
+for module in (auth, patients, clinical, documents, desk, imports, scans, portal, system):
     app.include_router(module.router)
 
 

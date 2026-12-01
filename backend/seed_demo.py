@@ -3,22 +3,27 @@
     python seed_demo.py --password <password for the demo accounts>
 
 Creates the doctor (sandhya), receptionist (asha) and one patient app account (Ramesh, phone 9000000101), all with
-the same password, plus patients, dictated visits, X-rays, bills, lab work and today's appointments.
+the same password, plus patients, dictated visits, X-rays, bills, lab work, today's appointments and two old diary
+pages waiting to be filed.
 Run only on an empty database.
 """
 import argparse
 import asyncio
 import io
 import os
+import uuid
 from datetime import datetime, timedelta
 
 os.environ.setdefault("RUN_WORKERS", "0")
 
 import httpx  # noqa: E402
-from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
 import config  # noqa: E402
+import diary  # noqa: E402
+from database import SessionLocal  # noqa: E402
 from main import app  # noqa: E402
+from models import ImportJob  # noqa: E402
 
 H = {"X-Chatty": "1"}
 
@@ -59,6 +64,58 @@ def fake_iopa(seed: int = 0) -> bytes:
     out = io.BytesIO()
     img.save(out, "JPEG", quality=88)
     return out.getvalue()
+
+
+# Two pages of an old appointment diary. The second page has no date: it continues the day above.
+DIARY_PAGES = [
+    {"page_date": "12/3/19", "entries": [
+        {"name": "Ramesh Kumar", "text": "c/o pain 36. RCT 36 started. 4500/- pd 1500", "charged": 4500, "paid": 1500},
+        {"name": "Geetha", "phone": "9000000107", "text": "Sc + polishing. pd 800", "paid": 800},
+        {"name": "Lakshmi N.", "text": "Ext 48 under LA. Diabetic, on metformin", "paid": 500},
+    ]},
+    {"page_date": "", "entries": [
+        {"name": "Meera Iyer", "text": "Composite 11, 21. pd 2000", "paid": 2000},
+        {"date": "14/3", "name": "Ramesh Kumar", "text": "RCT 36 completed, obturation done. pd 3000", "paid": 3000},
+    ]},
+]
+
+
+def fake_diary_page(page: dict, tilt: float) -> bytes:
+    img = Image.new("RGB", (1200, 1600), (246, 240, 224))
+    d = ImageDraw.Draw(img)
+    for y in range(160, 1560, 64):
+        d.line([(60, y), (1140, y)], fill=(196, 208, 222), width=2)
+    d.line([(150, 60), (150, 1560)], fill=(214, 150, 150), width=3)
+    ink, font = (28, 44, 112), ImageFont.load_default(size=34)
+    y = 96
+    if page["page_date"]:
+        d.text((180, y), page["page_date"], fill=ink, font=font)
+    y += 128
+    for e in page["entries"]:
+        if e.get("date"):
+            d.text((180, y), e["date"], fill=ink, font=font)
+            y += 64
+        d.text((180, y), f"{e['name']} {e.get('phone', '')}".strip(), fill=ink, font=font)
+        d.text((230, y + 64), e["text"], fill=ink, font=font)
+        y += 192
+    img = img.rotate(tilt, expand=False, fillcolor=(90, 80, 70)).filter(ImageFilter.GaussianBlur(0.6))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
+async def seed_diary(doc: httpx.AsyncClient) -> None:
+    """Without an AI key pages wait for typing, so the demo fills in what automatic reading would return."""
+    files = [("files", (f"diary-{i + 1}.jpg", fake_diary_page(p, tilt), "image/jpeg"))
+             for i, (p, tilt) in enumerate(zip(DIARY_PAGES, (0.8, -0.6)))]
+    pages = (await doc.post("/api/imports", data={"offset": "0"}, files=files)).json()["pages"]
+    async with SessionLocal() as db:
+        for page, raw in zip(pages, DIARY_PAGES):
+            job = await db.get(ImportJob, uuid.UUID(page["id"]))
+            read = diary.clean_page({**raw, "legibility": "good"})
+            job.result = {**job.result, **read, "demo": True}
+            job.status = "review"
+        await db.commit()
 
 
 async def main(password: str) -> None:
@@ -106,6 +163,7 @@ async def main(password: str) -> None:
         await doc.post("/api/tasks", json={"patient_id": ids["Ramesh Kumar"], "title": "Fill your medical history", "kind": "history"})
         invite = (await doc.post(f"/api/patients/{ids['Ramesh Kumar']}/invite", json={})).json()
         await doc.post("/api/scans/benchmark", json={"preset": "quick"})
+        await seed_diary(doc)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://seed", headers=H) as pat:
         r = await pat.post("/api/auth/activate", json={"username": invite["username"], "code": invite["code"], "password": password})
